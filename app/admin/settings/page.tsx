@@ -4,34 +4,30 @@
 // Agency Settings & Administration — Service categories, automated global reminder milestones, and security.
 
 import { useState, useEffect, Suspense } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { ContentWrapper } from '@/components/layout/ContentWrapper'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
   Card,
   CardHeader,
-  Badge,
   Button,
   Input,
   Tabs,
   Toggle,
-  Modal,
   PageLoader,
-  CardSkeleton,
 } from '@/components/ui'
 import { api } from '@/lib/api'
+import { useAuth } from '@/lib/auth-context'
 import { generateId } from '@/lib/utils'
 import {
-  Settings,
   Bell,
-  Layers,
-  User,
-  Shield,
   Plus,
   Trash2,
   Check,
   AlertCircle,
-  Mail,
   Lock,
+  Eye,
+  EyeOff,
 } from 'lucide-react'
 import type { ServiceCategory, Project } from '@/lib/types'
 
@@ -44,8 +40,15 @@ export default function AdminSettingsPage() {
 }
 
 function AdminSettingsContent() {
-  const [activeTab, setActiveTab] = useState('categories')
-  const [loading, setLoading] = useState(true)
+  const searchParams = useSearchParams()
+  const initialTab = searchParams.get('tab')
+  const { currentUser, setCurrentUser } = useAuth()
+
+  const [activeTab, setActiveTab] = useState(() =>
+    initialTab === 'profile' || initialTab === 'reminders' || initialTab === 'notifications'
+      ? initialTab
+      : 'categories',
+  )
 
   // Categories state
   const [categories, setCategories] = useState<ServiceCategory[]>([])
@@ -58,11 +61,22 @@ function AdminSettingsContent() {
   const [reminderDays, setReminderDays] = useState<number[]>([3, 2, 1, 0])
   const [newReminderDay, setNewReminderDay] = useState('')
 
-  // Profile state
-  const [adminName, setAdminName] = useState('Agency Head')
-  const [adminEmail, setAdminEmail] = useState('admin@markcrm.com')
-  const [adminPhone, setAdminPhone] = useState('+91 99887 76655')
+  // Admin Profile state (synced with active session)
+  const [adminName, setAdminName] = useState(currentUser.fullName || '')
+  const [adminEmail, setAdminEmail] = useState(currentUser.email || '')
+  const [adminPhone, setAdminPhone] = useState('')
+  const [isSavingProfile, setIsSavingProfile] = useState(false)
+  const [profileError, setProfileError] = useState('')
   const [savedProfileSuccess, setSavedProfileSuccess] = useState(false)
+
+  // Admin Password Reset / Change state
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [showPasswords, setShowPasswords] = useState(false)
+  const [isUpdatingPassword, setIsUpdatingPassword] = useState(false)
+  const [passwordError, setPasswordError] = useState('')
+  const [passwordSuccess, setPasswordSuccess] = useState('')
 
   // Notification toggles
   const [emailDeadlineReminders, setEmailDeadlineReminders] = useState(true)
@@ -72,15 +86,15 @@ function AdminSettingsContent() {
 
   useEffect(() => {
     let mounted = true
-    setLoading(true)
 
     Promise.allSettled([
       api.settings.getCategories(),
       api.projects.list({ limit: 100 }),
       api.settings.getReminders(),
       api.settings.getNotificationPreferences(),
+      api.auth.getMe(),
     ])
-      .then(([catRes, projRes, remRes, notifRes]) => {
+      .then(([catRes, projRes, remRes, notifRes, meRes]) => {
         if (!mounted) return
 
         if (catRes.status === 'fulfilled' && catRes.value) {
@@ -99,9 +113,11 @@ function AdminSettingsContent() {
           setEmailDoubtAlerts(p.emailDoubtAlerts ?? true)
           setEmailFollowupReminders(p.emailFollowupReminders ?? true)
         }
-      })
-      .finally(() => {
-        if (mounted) setLoading(false)
+        if (meRes.status === 'fulfilled' && meRes.value) {
+          setAdminName(meRes.value.fullName || '')
+          setAdminEmail(meRes.value.email || '')
+          setAdminPhone(meRes.value.phone || '')
+        }
       })
 
     return () => {
@@ -219,10 +235,72 @@ function AdminSettingsContent() {
     } catch {}
   }
 
-  function handleSaveProfile(e: React.FormEvent) {
+  async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault()
-    setSavedProfileSuccess(true)
-    setTimeout(() => setSavedProfileSuccess(false), 3000)
+    setProfileError('')
+    setSavedProfileSuccess(false)
+    const cleanName = adminName.trim()
+    if (!cleanName) {
+      setProfileError('Administrator name cannot be empty.')
+      return
+    }
+    setIsSavingProfile(true)
+    try {
+      const updated = await api.auth.updateProfile({
+        fullName: cleanName,
+        email: adminEmail.trim() || undefined,
+        phone: adminPhone.trim() || undefined,
+      })
+      setCurrentUser({
+        ...currentUser,
+        fullName: updated.fullName || cleanName,
+        email: updated.email || adminEmail.trim() || currentUser.email,
+      })
+      setSavedProfileSuccess(true)
+      setTimeout(() => setSavedProfileSuccess(false), 3500)
+    } catch (err: unknown) {
+      setProfileError(err instanceof Error ? err.message : 'Failed to update profile details.')
+    } finally {
+      setIsSavingProfile(false)
+    }
+  }
+
+  async function handleChangeAdminPassword(e: React.FormEvent) {
+    e.preventDefault()
+    setPasswordError('')
+    setPasswordSuccess('')
+
+    if (!currentPassword) {
+      setPasswordError('Please enter your current password.')
+      return
+    }
+    if (!newPassword || newPassword.length < 6) {
+      setPasswordError('New password must be at least 6 characters long.')
+      return
+    }
+    if (newPassword !== confirmPassword) {
+      setPasswordError('New password and confirmation do not match.')
+      return
+    }
+
+    setIsUpdatingPassword(true)
+    try {
+      await api.auth.changePassword({
+        currentPassword,
+        newPassword,
+      })
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      setPasswordSuccess('Admin password updated successfully.')
+      setTimeout(() => setPasswordSuccess(''), 4000)
+    } catch (err: unknown) {
+      setPasswordError(
+        err instanceof Error ? err.message : 'Failed to update password. Check your current password.',
+      )
+    } finally {
+      setIsUpdatingPassword(false)
+    }
   }
 
   const tabs = [
@@ -411,54 +489,135 @@ function AdminSettingsContent() {
         </Card>
       )}
 
-      {/* Tab 3: Admin Profile */}
+      {/* Tab 3: Admin Profile & Password Security */}
       {activeTab === 'profile' && (
-        <form onSubmit={handleSaveProfile}>
-          <Card padding="lg" className="space-y-6">
-            <CardHeader
-              title="Company Head Account"
-              description="Primary agency administrator contact details"
-            />
+        <div className="space-y-6">
+          <form onSubmit={handleSaveProfile}>
+            <Card padding="lg" className="space-y-6">
+              <CardHeader
+                title="Administrator Profile"
+                description="Update your admin display name and primary contact details"
+              />
 
-            {savedProfileSuccess && (
-              <div className="p-3 rounded-lg bg-success-light text-success-dark text-xs flex items-center gap-2">
-                <Check className="h-4 w-4" />
-                <span>Administrator profile updated successfully!</span>
+              {profileError && (
+                <div className="p-3 rounded-lg bg-danger-light border border-danger/30 text-danger-dark text-xs flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4" />
+                  <span>{profileError}</span>
+                </div>
+              )}
+
+              {savedProfileSuccess && (
+                <div className="p-3 rounded-lg bg-success-light text-success-dark text-xs flex items-center gap-2">
+                  <Check className="h-4 w-4" />
+                  <span>Administrator profile updated successfully!</span>
+                </div>
+              )}
+
+              <div className="space-y-4">
+                <Input
+                  label="Administrator Full Name"
+                  placeholder="Enter your display name"
+                  value={adminName}
+                  onChange={(e) => setAdminName(e.target.value)}
+                  required
+                />
+
+                <Input
+                  label="Registered Admin Email"
+                  type="email"
+                  value={adminEmail}
+                  onChange={(e) => setAdminEmail(e.target.value)}
+                  required
+                />
+
+                <Input
+                  label="Direct Phone Number (optional)"
+                  type="tel"
+                  placeholder="+91 98765 43210"
+                  value={adminPhone}
+                  onChange={(e) => setAdminPhone(e.target.value)}
+                />
               </div>
-            )}
 
-            <div className="space-y-4">
-              <Input
-                label="Administrator Full Name"
-                value={adminName}
-                onChange={(e) => setAdminName(e.target.value)}
-                required
+              <div className="pt-4 border-t border-border flex justify-end">
+                <Button type="submit" variant="primary" isLoading={isSavingProfile}>
+                  Save Profile Name
+                </Button>
+              </div>
+            </Card>
+          </form>
+
+          <form onSubmit={handleChangeAdminPassword}>
+            <Card padding="lg" className="space-y-5">
+              <CardHeader
+                title="Password & Account Security"
+                description="Reset or update your Admin Panel login password"
               />
 
-              <Input
-                label="Registered Admin Email"
-                type="email"
-                value={adminEmail}
-                onChange={(e) => setAdminEmail(e.target.value)}
-                required
-              />
+              {passwordError && (
+                <div className="p-3 rounded-lg bg-danger-light border border-danger/30 text-danger-dark text-xs flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 flex-shrink-0" />
+                  <span>{passwordError}</span>
+                </div>
+              )}
 
-              <Input
-                label="Direct Phone Number"
-                type="tel"
-                value={adminPhone}
-                onChange={(e) => setAdminPhone(e.target.value)}
-                required
-              />
-            </div>
+              {passwordSuccess && (
+                <div className="p-3 rounded-lg bg-success-light text-success-dark text-xs flex items-center gap-2">
+                  <Check className="h-4 w-4 flex-shrink-0" />
+                  <span>{passwordSuccess}</span>
+                </div>
+              )}
 
-            <div className="pt-4 border-t border-border flex justify-end">
-              <Button type="submit" variant="primary">
-                Save Profile
-              </Button>
-            </div>
-          </Card>
-        </form>
+              <div className="space-y-4">
+                <Input
+                  label="Current Password"
+                  type={showPasswords ? 'text' : 'password'}
+                  placeholder="Enter current password"
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  leftIcon={<Lock className="h-4 w-4 text-text-muted" />}
+                  required
+                />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Input
+                    label="New Password (min 6 chars)"
+                    type={showPasswords ? 'text' : 'password'}
+                    placeholder="Enter new password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    required
+                  />
+                  <Input
+                    label="Confirm New Password"
+                    type={showPasswords ? 'text' : 'password'}
+                    placeholder="Re-enter new password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    required
+                  />
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowPasswords((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs text-text-muted hover:text-text-primary cursor-pointer"
+                  >
+                    {showPasswords ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    <span>{showPasswords ? 'Hide passwords' : 'Show passwords'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-border flex justify-end">
+                <Button type="submit" variant="primary" isLoading={isUpdatingPassword}>
+                  Update Admin Password
+                </Button>
+              </div>
+            </Card>
+          </form>
+        </div>
       )}
 
       {/* Tab 4: Email Alerts */}
@@ -481,7 +640,7 @@ function AdminSettingsContent() {
               </div>
               <Toggle
                 checked={emailDeadlineReminders}
-                onChange={setEmailDeadlineReminders}
+                onChange={() => handleToggleNotification('deadline')}
               />
             </div>
 
@@ -496,7 +655,7 @@ function AdminSettingsContent() {
               </div>
               <Toggle
                 checked={emailOverdueAlerts}
-                onChange={setEmailOverdueAlerts}
+                onChange={() => handleToggleNotification('overdue')}
               />
             </div>
 
@@ -511,7 +670,7 @@ function AdminSettingsContent() {
               </div>
               <Toggle
                 checked={emailDoubtAlerts}
-                onChange={setEmailDoubtAlerts}
+                onChange={() => handleToggleNotification('doubt')}
               />
             </div>
 
@@ -526,7 +685,7 @@ function AdminSettingsContent() {
               </div>
               <Toggle
                 checked={emailFollowupReminders}
-                onChange={setEmailFollowupReminders}
+                onChange={() => handleToggleNotification('followup')}
               />
             </div>
           </div>

@@ -16,7 +16,7 @@ import {
   TableSkeleton,
   MetricCardSkeleton,
 } from '@/components/ui'
-import { SearchBar, FilterBar, Pagination } from '@/components/common'
+import { SearchBar, FilterBar, Pagination, PasswordDeleteModal } from '@/components/common'
 import { api } from '@/lib/api'
 import type { Client, Project } from '@/lib/types'
 import {
@@ -29,6 +29,8 @@ import {
   ChevronRight,
   ExternalLink,
   AlertCircle,
+  Power,
+  Trash2,
 } from 'lucide-react'
 import { formatCurrency } from '@/lib/utils'
 
@@ -50,6 +52,23 @@ function ClientsContent() {
   const [statusFilter, setStatusFilter] = useState('all')
   const [currentPage, setCurrentPage] = useState(1)
   const itemsPerPage = 8
+  const [deletingClient, setDeletingClient] = useState<Client | null>(null)
+
+  async function handleToggleClientActive(client: Client) {
+    const nextStatus = client.status === 'active' ? 'inactive' : 'active'
+    setClients((prev) =>
+      prev.map((c) => (c.id === client.id ? { ...c, status: nextStatus } : c)),
+    )
+    try {
+      await api.clients.toggleStatus(client.id, nextStatus)
+    } catch {}
+  }
+
+  async function handleConfirmDeleteClient(password: string) {
+    if (!deletingClient) return
+    await api.clients.delete(deletingClient.id, password)
+    setClients((prev) => prev.filter((c) => c.id !== deletingClient.id))
+  }
 
   useEffect(() => {
     let mounted = true
@@ -376,12 +395,32 @@ function ClientsContent() {
                             </Badge>
                           </td>
 
-                          <td className="py-3.5 px-4 text-right">
-                            <Link href={`/admin/clients/${client.id}`}>
-                              <Button variant="secondary" size="sm">
-                                View Profile
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleToggleClientActive(client)}
+                                title={client.status === 'active' ? 'Deactivate client' : 'Activate client'}
+                              >
+                                <Power className="h-3.5 w-3.5" />
+                                <span>{client.status === 'active' ? 'Deactivate' : 'Activate'}</span>
                               </Button>
-                            </Link>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingClient(client)}
+                                className="p-1.5 rounded-lg text-text-muted hover:text-danger hover:bg-danger-light transition-colors cursor-pointer"
+                                title="Delete client"
+                                aria-label={`Delete ${client.companyName}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                              <Link href={`/admin/clients/${client.id}`}>
+                                <Button variant="secondary" size="sm">
+                                  View Profile
+                                </Button>
+                              </Link>
+                            </div>
                           </td>
                         </tr>
                       )
@@ -441,10 +480,26 @@ function ClientsContent() {
                     </div>
                   </div>
 
-                  <div className="mt-3 pt-2 flex items-center justify-end">
-                    <Link href={`/admin/clients/${client.id}`} className="w-full">
+                  <div className="mt-3 pt-2 flex items-center gap-2">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => handleToggleClientActive(client)}
+                    >
+                      <Power className="h-3.5 w-3.5" />
+                      <span>{client.status === 'active' ? 'Deactivate' : 'Activate'}</span>
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setDeletingClient(client)}
+                      className="text-danger hover:bg-danger-light"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                    <Link href={`/admin/clients/${client.id}`} className="flex-1">
                       <Button variant="secondary" size="sm" className="w-full">
-                        View Client Details
+                        View Details
                       </Button>
                     </Link>
                   </div>
@@ -465,6 +520,14 @@ function ClientsContent() {
           )}
         </>
       )}
+
+      <PasswordDeleteModal
+        isOpen={!!deletingClient}
+        onClose={() => setDeletingClient(null)}
+        onConfirm={handleConfirmDeleteClient}
+        entityLabel="Client"
+        entityName={deletingClient?.companyName || ''}
+      />
     </ContentWrapper>
   )
 }

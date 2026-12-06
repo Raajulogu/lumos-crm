@@ -12,6 +12,7 @@ interface Breadcrumb {
 
 interface PageHeaderProps {
   title: string
+  titleAction?: React.ReactNode
   description?: string
   breadcrumbs?: Breadcrumb[]
   action?: React.ReactNode        // primary CTA button
@@ -21,6 +22,7 @@ interface PageHeaderProps {
 
 export function PageHeader({
   title,
+  titleAction,
   description,
   breadcrumbs,
   action,
@@ -64,9 +66,12 @@ export function PageHeader({
         )}
 
         {/* Title */}
-        <h1 className="text-xl font-bold text-text-primary truncate md:text-2xl">
-          {title}
-        </h1>
+        <div className="flex items-center gap-2 flex-wrap">
+          <h1 className="text-xl font-bold text-text-primary truncate md:text-2xl">
+            {title}
+          </h1>
+          {titleAction}
+        </div>
 
         {/* Description */}
         {description && (

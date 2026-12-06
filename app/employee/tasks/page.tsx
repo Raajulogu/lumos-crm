@@ -36,6 +36,7 @@ import {
 import {
   formatDate,
   formatDateTime,
+  formatMinutesAsHoursMinutes,
   getPriorityColor,
   getPriorityLabel,
 } from '@/lib/utils'
@@ -304,7 +305,9 @@ function EmployeeTasksContent() {
             <Card padding="md">
               <p className="text-xs text-text-muted">Total Time Logged</p>
               <p className="text-2xl font-bold text-text-primary mt-1 font-mono">
-                {tasks.reduce((sum, t) => sum + (t.totalLoggedMinutes || 0), 0)}m
+                {formatMinutesAsHoursMinutes(
+                  tasks.reduce((sum, t) => sum + (t.totalLoggedMinutes || 0), 0),
+                )}
               </p>
             </Card>
           </>
@@ -388,7 +391,7 @@ function EmployeeTasksContent() {
                       )}
                       <span className="inline-flex items-center gap-1 font-mono text-brand-700 font-semibold">
                         <Clock className="h-3 w-3" />
-                        {task.totalLoggedMinutes || 0}m logged
+                        {formatMinutesAsHoursMinutes(task.totalLoggedMinutes)} logged
                       </span>
                     </div>
                   </div>

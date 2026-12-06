@@ -17,7 +17,7 @@ import {
   MetricCardSkeleton,
   TableSkeleton,
 } from '@/components/ui'
-import { SearchBar, FilterBar, Pagination } from '@/components/common'
+import { SearchBar, FilterBar, Pagination, PasswordDeleteModal } from '@/components/common'
 import { api } from '@/lib/api'
 import type {
   Project,
@@ -39,6 +39,8 @@ import {
   Clock,
   User,
   AlertCircle,
+  Power,
+  Trash2,
 } from 'lucide-react'
 import {
   formatDate,
@@ -77,6 +79,23 @@ function AdminProjectsContent() {
   const [priorityFilter, setPriorityFilter] = useState('all')
   const [currentPage, setCurrentPage] = useState(1)
   const itemsPerPage = 8
+  const [deletingProject, setDeletingProject] = useState<Project | null>(null)
+
+  async function handleToggleProjectActive(proj: Project) {
+    const nextActive = proj.isActive === false
+    setProjects((prev) =>
+      prev.map((p) => (p.id === proj.id ? { ...p, isActive: nextActive } : p)),
+    )
+    try {
+      await api.projects.toggleActive(proj.id, nextActive)
+    } catch {}
+  }
+
+  async function handleConfirmDeleteProject(password: string) {
+    if (!deletingProject) return
+    await api.projects.delete(deletingProject.id, password)
+    setProjects((prev) => prev.filter((p) => p.id !== deletingProject.id))
+  }
 
   useEffect(() => {
     let mounted = true
@@ -534,21 +553,46 @@ function AdminProjectsContent() {
                           </td>
 
                           <td className="py-3.5 px-4">
-                            <span
-                              className={`px-2.5 py-1 rounded-full text-xs font-semibold ${getStatusColor(
-                                proj.status,
-                              )}`}
-                            >
-                              {getStatusLabel(proj.status)}
-                            </span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`px-2.5 py-1 rounded-full text-xs font-semibold ${getStatusColor(
+                                  proj.status,
+                                )}`}
+                              >
+                                {getStatusLabel(proj.status)}
+                              </span>
+                              {proj.isActive === false && (
+                                <Badge variant="gray" size="sm">Deactivated</Badge>
+                              )}
+                            </div>
                           </td>
 
-                          <td className="py-3.5 px-4 text-right">
-                            <Link href={`/admin/projects/${projId}`}>
-                              <Button variant="secondary" size="sm">
-                                View
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleToggleProjectActive(proj)}
+                                title={proj.isActive === false ? 'Activate project' : 'Deactivate project'}
+                              >
+                                <Power className="h-3.5 w-3.5" />
+                                <span>{proj.isActive === false ? 'Activate' : 'Deactivate'}</span>
                               </Button>
-                            </Link>
+                              <button
+                                type="button"
+                                onClick={() => setDeletingProject(proj)}
+                                className="p-1.5 rounded-lg text-text-muted hover:text-danger hover:bg-danger-light transition-colors cursor-pointer"
+                                title="Delete project"
+                                aria-label={`Delete ${proj.name}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                              <Link href={`/admin/projects/${projId}`}>
+                                <Button variant="secondary" size="sm">
+                                  View
+                                </Button>
+                              </Link>
+                            </div>
                           </td>
                         </tr>
                       )
@@ -605,7 +649,7 @@ function AdminProjectsContent() {
                     </div>
                   </div>
 
-                  <div className="mt-3 pt-2 flex items-center justify-between">
+                  <div className="mt-3 pt-2 flex items-center justify-between gap-2">
                     <span
                       suppressHydrationWarning
                       className={`text-xs ${
@@ -615,11 +659,28 @@ function AdminProjectsContent() {
                       Due {formatDate(proj.deliveryDate)}
                     </span>
 
-                    <Link href={`/admin/projects/${projId}`}>
-                      <Button variant="secondary" size="sm">
-                        Inspect
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleToggleProjectActive(proj)}
+                      >
+                        <Power className="h-3.5 w-3.5" />
                       </Button>
-                    </Link>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setDeletingProject(proj)}
+                        className="text-danger hover:bg-danger-light"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                      <Link href={`/admin/projects/${projId}`}>
+                        <Button variant="secondary" size="sm">
+                          Inspect
+                        </Button>
+                      </Link>
+                    </div>
                   </div>
                 </Card>
               )
@@ -638,6 +699,14 @@ function AdminProjectsContent() {
           )}
         </>
       )}
+
+      <PasswordDeleteModal
+        isOpen={!!deletingProject}
+        onClose={() => setDeletingProject(null)}
+        onConfirm={handleConfirmDeleteProject}
+        entityLabel="Project"
+        entityName={deletingProject?.name || ''}
+      />
     </ContentWrapper>
   )
 }

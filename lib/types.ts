@@ -14,6 +14,7 @@ export interface AuthUser {
   email: string
   role: UserRole
   fullName: string
+  phone?: string
 }
 
 // ─── Employees ───────────────────────────────────────────────
@@ -91,6 +92,7 @@ export interface Project {
   name: string
   clientId: string
   serviceCategories: string[]      // array of ServiceCategory IDs
+  customServices?: string[]        // project-only ad-hoc service labels
   description: string
   budget: number                   // agreed price in ₹
   agreedBudget?: number            // backend alias support
@@ -101,6 +103,7 @@ export interface Project {
   deadlineStatus?: string          // custom deadline status label
   priority: ProjectPriority
   status: ProjectStatus
+  isActive?: boolean               // active/deactivated flag (default true)
   primaryEmployeeId?: string
   additionalMemberIds: string[]
   reminderOverrides?: ReminderConfig[]  // null/undefined = use global setting
@@ -267,6 +270,7 @@ export interface CreateProjectPayload {
   name: string
   clientId: string
   serviceCategories: string[]
+  customServices?: string[]
   description: string
   budget: number
   actualCost?: number

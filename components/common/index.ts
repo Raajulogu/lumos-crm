@@ -8,5 +8,6 @@ export { MultiEmployeeSelect } from './MultiEmployeeSelect'
 export { AffixxDashboardWidget } from './AffixxDashboardWidget'
 export { FollowUpEvaluationModal } from './FollowUpEvaluationModal'
 export { EmployeeWorksheetSection } from './EmployeeWorksheetSection'
+export { PasswordDeleteModal } from './PasswordDeleteModal'
 
 

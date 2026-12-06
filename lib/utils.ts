@@ -104,6 +104,20 @@ export function calculateProfit(budget?: number | null, actualCost?: number | nu
   return (Number(budget) || 0) - (Number(actualCost) || 0)
 }
 
+export function formatMinutesAsHoursMinutes(totalMinutes?: number | null): string {
+  const safeMins = Math.max(0, Math.round(Number(totalMinutes) || 0))
+  const hrs = Math.floor(safeMins / 60)
+  const mins = safeMins % 60
+  if (hrs > 0) return `${hrs}h ${mins}m`
+  return `${mins}m`
+}
+
+export function formatSecondsAsHoursMinutes(totalSeconds?: number | null): string {
+  const safeSecs = Math.max(0, Math.round(Number(totalSeconds) || 0))
+  if (safeSecs > 0 && safeSecs < 60) return `${safeSecs}s`
+  return formatMinutesAsHoursMinutes(Math.round(safeSecs / 60))
+}
+
 // ─── Status Helpers ───────────────────────────────────────────
 
 export function getStatusLabel(status?: ProjectStatus | string | null): string {

@@ -4,7 +4,7 @@
 // Client Detail Page — full client 360 overview with project history, financial totals, follow-ups, and notes.
 
 import { useState, useEffect, Suspense } from 'react'
-import { useParams } from 'next/navigation'
+import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { ContentWrapper } from '@/components/layout/ContentWrapper'
 import { PageHeader } from '@/components/layout/PageHeader'
@@ -20,6 +20,7 @@ import {
   CardSkeleton,
   TableSkeleton,
 } from '@/components/ui'
+import { PasswordDeleteModal } from '@/components/common'
 import { api } from '@/lib/api'
 import type { Client, Project, FollowUp, Note, Employee } from '@/lib/types'
 import {
@@ -32,6 +33,8 @@ import {
   ChevronRight,
   TrendingUp,
   Pencil,
+  Trash2,
+  Power,
 } from 'lucide-react'
 import {
   formatDate,
@@ -54,6 +57,7 @@ export default function ClientDetailPage() {
 
 function ClientDetailContent() {
   const params = useParams()
+  const router = useRouter()
   const clientId = params?.id as string
 
   const [loading, setLoading] = useState(true)
@@ -61,6 +65,8 @@ function ClientDetailContent() {
   const [clientProjects, setClientProjects] = useState<Project[]>([])
   const [clientFollowUps, setClientFollowUps] = useState<FollowUp[]>([])
   const [employees, setEmployees] = useState<Employee[]>([])
+  const [isTogglingStatus, setIsTogglingStatus] = useState(false)
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false)
 
   // Local state for interactive notes
   const [notesList, setNotesList] = useState<Note[]>([])
@@ -222,17 +228,54 @@ function ClientDetailContent() {
     setFollowupNotes('')
   }
 
+  async function handleToggleClientStatus() {
+    if (!client) return
+    const nextStatus = client.status === 'active' ? 'inactive' : 'active'
+    setIsTogglingStatus(true)
+    try {
+      await api.clients.toggleStatus(client.id, nextStatus)
+      setClient((prev) => (prev ? { ...prev, status: nextStatus } : prev))
+    } finally {
+      setIsTogglingStatus(false)
+    }
+  }
+
+  async function handleDeleteClient(password: string) {
+    if (!client) return
+    await api.clients.delete(client.id, password)
+    router.push('/admin/clients')
+  }
+
   return (
     <ContentWrapper>
       <PageHeader
         title={client.companyName}
-        description={`Account for ${client.fullName} • Member since ${formatDate(client.createdAt)}`}
+        description={`Account for ${client.fullName} • Status: ${
+          client.status === 'active' ? 'Active' : 'Deactivated'
+        } • Member since ${formatDate(client.createdAt)}`}
         breadcrumbs={[
           { label: 'Clients', href: '/admin/clients' },
           { label: client.companyName },
         ]}
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleToggleClientStatus}
+              isLoading={isTogglingStatus}
+            >
+              <Power className="h-3.5 w-3.5" />
+              <span>{client.status === 'active' ? 'Deactivate' : 'Activate'}</span>
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={() => setIsDeleteModalOpen(true)}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete</span>
+            </Button>
             <Button
               variant="secondary"
               size="sm"
@@ -249,6 +292,14 @@ function ClientDetailContent() {
             </Link>
           </div>
         }
+      />
+
+      <PasswordDeleteModal
+        isOpen={isDeleteModalOpen}
+        onClose={() => setIsDeleteModalOpen(false)}
+        onConfirm={handleDeleteClient}
+        entityLabel="Client"
+        entityName={client.companyName}
       />
 
       {/* Financial & Performance Summary Cards */}

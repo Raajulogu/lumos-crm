@@ -4,7 +4,7 @@
 // Admin Project Detail — 5-stage pipeline status changer, financial profit audit, doubts resolution thread, follow-ups, and notes.
 
 import { useState, useMemo, useEffect, Suspense } from 'react'
-import { useParams } from 'next/navigation'
+import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { ContentWrapper } from '@/components/layout/ContentWrapper'
 import { PageHeader } from '@/components/layout/PageHeader'
@@ -21,7 +21,7 @@ import {
   CardSkeleton,
   TableSkeleton,
 } from '@/components/ui'
-import { SearchBar, MultiEmployeeSelect } from '@/components/common'
+import { SearchBar, MultiEmployeeSelect, PasswordDeleteModal } from '@/components/common'
 import { api } from '@/lib/api'
 import type {
   Project,
@@ -29,8 +29,8 @@ import type {
   Employee,
   ServiceCategory,
   Doubt,
-  FollowUp,
   Note,
+  ProjectPriority,
   ProjectStatus,
   ProjectTask,
   TaskPunch,
@@ -42,7 +42,6 @@ import {
   IndianRupee,
   CheckCircle2,
   MessageCircle,
-  Phone,
   ArrowLeft,
   Plus,
   Send,
@@ -56,13 +55,15 @@ import {
   ListTodo,
   Pencil,
   Calendar,
-  Eye,
-  EyeOff,
+  Power,
+  X,
 } from 'lucide-react'
 import {
   formatDate,
   formatDateTime,
   formatCurrency,
+  formatMinutesAsHoursMinutes,
+  formatSecondsAsHoursMinutes,
   getPriorityColor,
   getPriorityLabel,
   getDaysUntil,
@@ -80,6 +81,7 @@ export default function AdminProjectDetailPage() {
 
 function AdminProjectDetailContent() {
   const params = useParams()
+  const router = useRouter()
   const projectId = params?.id as string
 
   const [loading, setLoading] = useState(true)
@@ -96,18 +98,28 @@ function AdminProjectDetailContent() {
   const [replyingDoubtId, setReplyingDoubtId] = useState<string | null>(null)
   const [replyText, setReplyText] = useState('')
 
-  // Follow-ups state
-  const [projectFollowUps, setProjectFollowUps] = useState<FollowUp[]>([])
-  const [isFollowupModalOpen, setIsFollowupModalOpen] = useState(false)
-  const [followupDate, setFollowupDate] = useState('')
-  const [followupNotes, setFollowupNotes] = useState('')
-  const [followupAssignee, setFollowupAssignee] = useState('admin')
-  const [followupVisibleToEmp, setFollowupVisibleToEmp] = useState(true)
-  const [followupHideDetails, setFollowupHideDetails] = useState(false)
-
   // Notes state
   const [projectNotes, setProjectNotes] = useState<Note[]>([])
   const [newNote, setNewNote] = useState('')
+
+  // Edit Project Title & Core Details Modal
+  const [isEditProjectModalOpen, setIsEditProjectModalOpen] = useState(false)
+  const [editProjectName, setEditProjectName] = useState('')
+  const [editProjectDesc, setEditProjectDesc] = useState('')
+  const [editProjectPriority, setEditProjectPriority] = useState<ProjectPriority>('medium')
+  const [editCustomServices, setEditCustomServices] = useState<string[]>([])
+  const [newCustomServiceInput, setNewCustomServiceInput] = useState('')
+  const [isSavingProjectDetails, setIsSavingProjectDetails] = useState(false)
+
+  // Edit Assigned Staff Modal
+  const [isStaffModalOpen, setIsStaffModalOpen] = useState(false)
+  const [editPrimaryEmpId, setEditPrimaryEmpId] = useState('')
+  const [editCollaboratorIds, setEditCollaboratorIds] = useState<string[]>([])
+  const [isSavingStaff, setIsSavingStaff] = useState(false)
+
+  // Project Deactivate & Delete controls
+  const [isTogglingActive, setIsTogglingActive] = useState(false)
+  const [isDeleteProjectOpen, setIsDeleteProjectOpen] = useState(false)
 
   // Financial & Single Metric Edit Modals
   const [isFinancialModalOpen, setIsFinancialModalOpen] = useState(false)
@@ -137,8 +149,10 @@ function AdminProjectDetailContent() {
   const [taskEstHours, setTaskEstHours] = useState('')
   const [isSavingTask, setIsSavingTask] = useState(false)
 
-  // View Full Task Details Modal
+  // View Full Task Details Modal + Inline Punch Timelist
   const [viewingTask, setViewingTask] = useState<ProjectTask | null>(null)
+  const [viewingTaskPunches, setViewingTaskPunches] = useState<TaskPunch[]>([])
+  const [loadingViewingPunches, setLoadingViewingPunches] = useState(false)
 
   // Punches history modal
   const [isPunchesModalOpen, setIsPunchesModalOpen] = useState(false)
@@ -156,15 +170,28 @@ function AdminProjectDetailContent() {
       api.settings.getCategories(),
       api.doubts.listByProject(projectId),
       api.notes.listByProject(projectId),
-      api.followups.list({ limit: 100 }),
       api.tasks.listByProject(projectId),
     ])
-      .then(([projRes, clientRes, empRes, catRes, doubtRes, noteRes, fuRes, taskRes]) => {
+      .then(([projRes, clientRes, empRes, catRes, doubtRes, noteRes, taskRes]) => {
         if (!mounted) return
 
         if (projRes.status === 'fulfilled' && projRes.value) {
           const p = projRes.value
           setProject(p)
+          setEditProjectName(p.name || '')
+          setEditProjectDesc(p.description || '')
+          setEditProjectPriority(p.priority || 'medium')
+          setEditCustomServices(p.customServices || [])
+          setEditPrimaryEmpId(p.primaryEmployeeId || '')
+          setEditCollaboratorIds(
+            Array.isArray(p.additionalMemberIds)
+              ? p.additionalMemberIds.map((m) =>
+                  typeof m === 'object' && m !== null
+                    ? String((m as { id?: string; _id?: string }).id || (m as { id?: string; _id?: string })._id || '')
+                    : String(m),
+                )
+              : [],
+          )
           setEditBudget(p.budget?.toString() || '0')
           setEditCost(p.actualCost?.toString() || '0')
           setEditDeliveryDate(
@@ -180,13 +207,6 @@ function AdminProjectDetailContent() {
         if (doubtRes.status === 'fulfilled') setProjectDoubts(doubtRes.value || [])
         if (noteRes.status === 'fulfilled') setProjectNotes(noteRes.value || [])
         if (taskRes.status === 'fulfilled') setProjectTasks(taskRes.value || [])
-
-        if (fuRes.status === 'fulfilled') {
-          const matching = (fuRes.value?.followups || []).filter(
-            (f) => f.projectId === projectId,
-          )
-          setProjectFollowUps(matching)
-        }
       })
       .finally(() => {
         if (mounted) setLoading(false)
@@ -260,6 +280,95 @@ function AdminProjectDetailContent() {
         </Card>
       </ContentWrapper>
     )
+  }
+
+  // Update Project Title, Scope, Priority & Custom Services
+  async function handleSaveProjectDetails(e: React.FormEvent) {
+    e.preventDefault()
+    if (!editProjectName.trim() || !project) return
+    setIsSavingProjectDetails(true)
+    try {
+      const updatedName = editProjectName.trim()
+      const updatedDesc = editProjectDesc.trim()
+      await api.projects.patchDetails(project.id, {
+        name: updatedName,
+        description: updatedDesc,
+        priority: editProjectPriority,
+        customServices: editCustomServices,
+      })
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(
+            `crm_project_custom_services_${project.id}`,
+            JSON.stringify(editCustomServices),
+          )
+        } catch {}
+      }
+      setProject((prev) =>
+        prev
+          ? {
+              ...prev,
+              name: updatedName,
+              description: updatedDesc,
+              priority: editProjectPriority,
+              customServices: editCustomServices,
+              updatedAt: new Date().toISOString(),
+            }
+          : prev,
+      )
+      setIsEditProjectModalOpen(false)
+    } finally {
+      setIsSavingProjectDetails(false)
+    }
+  }
+
+  // Update Assigned Staff (Lead Manager & Collaborators)
+  async function handleSaveAssignedStaff(e: React.FormEvent) {
+    e.preventDefault()
+    if (!project) return
+    setIsSavingStaff(true)
+    const cleanedCollaborators = editCollaboratorIds.filter((id) => id !== editPrimaryEmpId)
+    try {
+      await api.projects.patchDetails(project.id, {
+        primaryEmployeeId: editPrimaryEmpId || undefined,
+        additionalMemberIds: cleanedCollaborators,
+      })
+      const primaryObj = employees.find((emp) => emp.id === editPrimaryEmpId)
+      setProject((prev) =>
+        prev
+          ? ({
+              ...prev,
+              primaryEmployeeId: editPrimaryEmpId || undefined,
+              primaryEmployee: primaryObj,
+              additionalMemberIds: cleanedCollaborators,
+              updatedAt: new Date().toISOString(),
+            } as Project)
+          : prev,
+      )
+      setIsStaffModalOpen(false)
+    } finally {
+      setIsSavingStaff(false)
+    }
+  }
+
+  // Deactivate / Activate Project
+  async function handleToggleProjectActive() {
+    if (!project) return
+    const nextActive = project.isActive === false
+    setIsTogglingActive(true)
+    try {
+      await api.projects.toggleActive(project.id, nextActive)
+      setProject((prev) => (prev ? { ...prev, isActive: nextActive } : prev))
+    } finally {
+      setIsTogglingActive(false)
+    }
+  }
+
+  // Password-verified Delete Project
+  async function handleDeleteProject(password: string) {
+    if (!project) return
+    await api.projects.delete(project.id, password)
+    router.push('/admin/projects')
   }
 
   // Update Financials (Budget / Cost / Both)
@@ -362,52 +471,6 @@ function AdminProjectDetailContent() {
 
     try {
       await api.doubts.resolve(doubtId)
-    } catch {}
-  }
-
-  // Follow-ups: Add
-  async function handleCreateFollowup(e: React.FormEvent) {
-    e.preventDefault()
-    if (!followupDate) return
-
-    const newFU: FollowUp = {
-      id: `fu-${generateId()}`,
-      projectId: project!.id,
-      clientId: project!.clientId,
-      scheduledAt: new Date(followupDate).toISOString(),
-      assignedToId: followupAssignee,
-      assignedToName:
-        followupAssignee === 'admin'
-          ? 'Admin'
-          : employees.find((e) => e.id === followupAssignee)?.fullName || 'Staff',
-      notes: followupNotes.trim() || undefined,
-      status: 'pending' as const,
-      isVisibleToEmployee: followupVisibleToEmp,
-      hideDetailsFromEmployee: followupHideDetails,
-      createdAt: new Date().toISOString(),
-    }
-
-    setProjectFollowUps([newFU, ...projectFollowUps])
-    setIsFollowupModalOpen(false)
-    const scheduledIso = newFU.scheduledAt
-    const notesVal = newFU.notes
-    const vis = followupVisibleToEmp
-    const hide = followupHideDetails
-    setFollowupDate('')
-    setFollowupNotes('')
-    setFollowupVisibleToEmp(true)
-    setFollowupHideDetails(false)
-
-    try {
-      await api.followups.create({
-        projectId: project!.id,
-        clientId: project!.clientId,
-        scheduledAt: scheduledIso,
-        assignedToId: followupAssignee,
-        notes: notesVal,
-        isVisibleToEmployee: vis,
-        hideDetailsFromEmployee: hide,
-      })
     } catch {}
   }
 
@@ -620,6 +683,19 @@ function AdminProjectDetailContent() {
     } catch {}
   }
 
+  // Tasks: View Details + Punch Timelist
+  async function handleOpenTaskDetails(task: ProjectTask) {
+    setViewingTask(task)
+    setViewingTaskPunches([])
+    setLoadingViewingPunches(true)
+    try {
+      const list = await api.tasks.getPunches(task.id)
+      setViewingTaskPunches(list)
+    } finally {
+      setLoadingViewingPunches(false)
+    }
+  }
+
   // Tasks: View Punches
   async function handleOpenPunches(task: ProjectTask) {
     setSelectedTaskForPunches(task)
@@ -679,7 +755,6 @@ function AdminProjectDetailContent() {
     { id: 'overview', label: 'Overview & Scope' },
     { id: 'tasks', label: 'Tasks & Assignment', count: projectTasks.length },
     { id: 'doubts', label: 'Doubts & Q&A', count: openDoubtsCount },
-    { id: 'followups', label: 'Follow-ups', count: Array.isArray(projectFollowUps) ? projectFollowUps.length : 0 },
     { id: 'notes', label: 'Internal Notes', count: Array.isArray(projectNotes) ? projectNotes.length : 0 },
   ]
 
@@ -687,6 +762,29 @@ function AdminProjectDetailContent() {
     <ContentWrapper>
       <PageHeader
         title={project.name}
+        titleAction={
+          <div className="inline-flex items-center gap-1.5">
+            {project.isActive === false && (
+              <Badge variant="gray" size="sm">Deactivated</Badge>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setEditProjectName(project.name || '')
+                setEditProjectDesc(project.description || '')
+                setEditProjectPriority(project.priority || 'medium')
+                setEditCustomServices(project.customServices || [])
+                setNewCustomServiceInput('')
+                setIsEditProjectModalOpen(true)
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-brand-700 bg-brand-50 hover:bg-brand-100 border border-brand-200 transition-colors cursor-pointer"
+              title="Edit project title & scope"
+            >
+              <Pencil className="h-3.5 w-3.5" />
+              <span>Edit</span>
+            </button>
+          </div>
+        }
         description={`Deliverable for ${client?.companyName || 'Client'} • Target: ${formatDate(
           project.deliveryDate,
         )}`}
@@ -706,10 +804,19 @@ function AdminProjectDetailContent() {
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => setIsFollowupModalOpen(true)}
+              onClick={handleToggleProjectActive}
+              isLoading={isTogglingActive}
             >
-              <Phone className="h-4 w-4" />
-              <span>Schedule Follow-up</span>
+              <Power className="h-3.5 w-3.5" />
+              <span>{project.isActive === false ? 'Activate' : 'Deactivate'}</span>
+            </Button>
+            <Button
+              variant="danger"
+              size="sm"
+              onClick={() => setIsDeleteProjectOpen(true)}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete</span>
             </Button>
             <Button
               variant="primary"
@@ -871,6 +978,15 @@ function AdminProjectDetailContent() {
                         </span>
                       )
                     })}
+                  {Array.isArray(project.customServices) &&
+                    project.customServices.map((svc) => (
+                      <span
+                        key={`custom-${svc}`}
+                        className="px-3 py-1 rounded-lg bg-brand-50 border border-brand-200 text-xs font-medium text-brand-700"
+                      >
+                        {svc}
+                      </span>
+                    ))}
                 </div>
               </div>
             </Card>
@@ -954,6 +1070,35 @@ function AdminProjectDetailContent() {
               <CardHeader
                 title="Assigned Staff"
                 description="Marketing team members on this deliverable"
+                action={
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditPrimaryEmpId(project.primaryEmployeeId || '')
+                      setEditCollaboratorIds(
+                        Array.isArray(project.additionalMemberIds)
+                          ? project.additionalMemberIds
+                              .map((m) =>
+                                typeof m === 'object' && m !== null
+                                  ? String(
+                                      (m as { id?: string; _id?: string }).id ||
+                                        (m as { id?: string; _id?: string })._id ||
+                                        '',
+                                    )
+                                  : String(m),
+                              )
+                              .filter((id) => id && id !== project.primaryEmployeeId)
+                          : [],
+                      )
+                      setIsStaffModalOpen(true)
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium text-brand-700 bg-brand-50 hover:bg-brand-100 transition-colors cursor-pointer"
+                    title="Edit Assigned Staff"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    <span>Edit</span>
+                  </button>
+                }
               />
               <div className="space-y-3 text-xs">
                 <div>
@@ -963,35 +1108,47 @@ function AdminProjectDetailContent() {
                   </p>
                 </div>
 
-                {Array.isArray(project.additionalMemberIds) && project.additionalMemberIds.length > 0 && (
-                  <div>
-                    <p className="text-text-muted mb-1.5">Collaborators</p>
-                    <div className="space-y-1">
-                      {project.additionalMemberIds.map((mItem: unknown) => {
-                        const mObj =
-                          typeof mItem === 'object' && mItem !== null
-                            ? (mItem as { id?: string; _id?: string; fullName?: string; designation?: string })
-                            : null
-                        const mId = mObj ? mObj.id || mObj._id || '' : String(mItem)
-                        const m =
-                          mObj ||
-                          employees.find(
-                            (e: Employee) =>
-                              (e.id || (e as unknown as { _id?: string })._id) === mId,
+                {Array.isArray(project.additionalMemberIds) &&
+                  project.additionalMemberIds.some((mItem: unknown) => {
+                    const mId =
+                      typeof mItem === 'object' && mItem !== null
+                        ? String(
+                            (mItem as { id?: string; _id?: string }).id ||
+                              (mItem as { id?: string; _id?: string })._id ||
+                              '',
                           )
-                        return (
-                          <div
-                            key={mId}
-                            className="p-1.5 rounded bg-surface border border-border text-xs flex items-center justify-between"
-                          >
-                            <span>{m?.fullName || (typeof mItem === 'string' ? mItem : 'Team Member')}</span>
-                            <span className="text-text-muted text-[11px]">{m?.designation || 'Staff'}</span>
-                          </div>
-                        )
-                      })}
+                        : String(mItem)
+                    return mId && mId !== (project.primaryEmployeeId || '')
+                  }) && (
+                    <div>
+                      <p className="text-text-muted mb-1.5">Collaborators</p>
+                      <div className="space-y-1">
+                        {project.additionalMemberIds.map((mItem: unknown) => {
+                          const mObj =
+                            typeof mItem === 'object' && mItem !== null
+                              ? (mItem as { id?: string; _id?: string; fullName?: string; designation?: string })
+                              : null
+                          const mId = mObj ? mObj.id || mObj._id || '' : String(mItem)
+                          if (!mId || mId === (project.primaryEmployeeId || '')) return null
+                          const m =
+                            mObj ||
+                            employees.find(
+                              (e: Employee) =>
+                                (e.id || (e as unknown as { _id?: string })._id) === mId,
+                            )
+                          return (
+                            <div
+                              key={mId}
+                              className="p-1.5 rounded bg-surface border border-border text-xs flex items-center justify-between"
+                            >
+                              <span>{m?.fullName || (typeof mItem === 'string' ? mItem : 'Team Member')}</span>
+                              <span className="text-text-muted text-[11px]">{m?.designation || 'Staff'}</span>
+                            </div>
+                          )
+                        })}
+                      </div>
                     </div>
-                  </div>
-                )}
+                  )}
               </div>
             </Card>
           </div>
@@ -1173,7 +1330,7 @@ function AdminProjectDetailContent() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => setViewingTask(task)}
+                              onClick={() => handleOpenTaskDetails(task)}
                               className="text-left min-w-0 cursor-pointer"
                             >
                               <p className="font-semibold text-sm text-text-primary hover:text-brand-600 underline-offset-2 hover:underline">
@@ -1248,7 +1405,9 @@ function AdminProjectDetailContent() {
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-border text-text-secondary cursor-pointer"
                           >
                             <Clock className="h-3 w-3" />
-                            <span className="font-mono">{task.totalLoggedMinutes || 0}m</span>
+                            <span className="font-mono">
+                              {formatMinutesAsHoursMinutes(task.totalLoggedMinutes)}
+                            </span>
                           </button>
                         </div>
                       </div>
@@ -1306,7 +1465,7 @@ function AdminProjectDetailContent() {
                             <td className="py-3 px-3 max-w-[230px]">
                               <button
                                 type="button"
-                                onClick={() => setViewingTask(task)}
+                                onClick={() => handleOpenTaskDetails(task)}
                                 className="text-left w-full group cursor-pointer"
                                 title="Click to view full task details"
                               >
@@ -1394,7 +1553,9 @@ function AdminProjectDetailContent() {
                                 title="View punch time log history"
                               >
                                 <Clock className="h-3 w-3 text-text-muted" />
-                                <span className="font-mono">{task.totalLoggedMinutes || 0}m</span>
+                                <span className="font-mono">
+                                  {formatMinutesAsHoursMinutes(task.totalLoggedMinutes)}
+                                </span>
                                 <History className="h-3 w-3 text-text-muted" />
                               </button>
                             </td>
@@ -1573,72 +1734,7 @@ function AdminProjectDetailContent() {
         </div>
       )}
 
-      {/* Tab 3: Follow-ups */}
-      {activeTab === 'followups' && (
-        <Card padding="md">
-          <CardHeader
-            title="Scheduled Client Check-ins"
-            description="Reminders to call or follow-up regarding deliverables"
-            action={
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => setIsFollowupModalOpen(true)}
-              >
-                <Plus className="h-4 w-4" />
-                <span>Schedule Follow-up</span>
-              </Button>
-            }
-          />
-
-          {!Array.isArray(projectFollowUps) || projectFollowUps.length === 0 ? (
-            <p className="text-xs text-text-muted py-8 text-center">
-              No follow-ups recorded for this project.
-            </p>
-          ) : (
-            <div className="space-y-3">
-              {(Array.isArray(projectFollowUps) ? projectFollowUps : []).map((fu) => (
-                <div
-                  key={fu.id}
-                  className="p-3.5 rounded-xl border border-border bg-surface text-xs space-y-1.5"
-                >
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="font-semibold text-sm text-text-primary">
-                      {formatDateTime(fu.scheduledAt)}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      {fu.isVisibleToEmployee === false && (
-                        <Badge variant="gray" size="sm">Hidden from Staff</Badge>
-                      )}
-                      {fu.evaluation && (
-                        <Badge variant="blue" size="sm">
-                          ★ {fu.evaluation.rating}/5 {fu.evaluation.properlyCompleted ? '• Verified' : '• Partial'}
-                        </Badge>
-                      )}
-                      <Badge variant={fu.status === 'done' ? 'green' : 'amber'} size="sm">
-                        {fu.status}
-                      </Badge>
-                    </div>
-                  </div>
-                  {fu.notes && (
-                    <p className="text-text-secondary leading-relaxed">{fu.notes}</p>
-                  )}
-                  {fu.evaluation?.comments && (
-                    <p className="text-[11px] bg-white p-2 rounded-lg border border-border/70 text-text-secondary">
-                      <strong className="text-text-primary">Call Evaluation:</strong> {fu.evaluation.comments}
-                    </p>
-                  )}
-                  <p className="text-[11px] text-text-muted pt-1 border-t border-border/60">
-                    Assigned Owner: <strong className="text-text-secondary">{fu.assignedToName}</strong>
-                  </p>
-                </div>
-              ))}
-            </div>
-          )}
-        </Card>
-      )}
-
-      {/* Tab 4: Internal Notes */}
+      {/* Tab 3: Internal Notes */}
       {activeTab === 'notes' && (
         <Card padding="md">
           <CardHeader
@@ -1800,96 +1896,6 @@ function AdminProjectDetailContent() {
             value={editDeadlineStatus}
             onChange={(e) => setEditDeadlineStatus(e.target.value)}
           />
-        </div>
-      </Modal>
-
-      {/* Schedule Follow-up Modal */}
-      <Modal
-        isOpen={isFollowupModalOpen}
-        onClose={() => setIsFollowupModalOpen(false)}
-        title="Schedule Follow-up"
-        description={`Set a reminder for ${client?.companyName || 'client'}`}
-        footer={
-          <>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setIsFollowupModalOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={handleCreateFollowup}
-              disabled={!followupDate}
-            >
-              Save Follow-up
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-4">
-          <Input
-            label="Follow-up Date & Time"
-            type="datetime-local"
-            value={followupDate}
-            onChange={(e) => setFollowupDate(e.target.value)}
-            required
-          />
-
-          <div>
-            <label className="text-sm font-medium text-text-primary block mb-1.5">
-              Assigned Staff
-            </label>
-            <select
-              value={followupAssignee}
-              onChange={(e) => setFollowupAssignee(e.target.value)}
-              className="w-full h-10 rounded-lg border border-border bg-white px-3 text-sm text-text-primary"
-            >
-              <option value="admin">Admin (You)</option>
-              {employees.map((emp) => (
-                <option key={emp.id} value={emp.id}>
-                  {emp.fullName} ({emp.designation})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <Textarea
-            label="Talking Points / Context"
-            placeholder="e.g. Discuss campaign metrics, request keyword approval, or check review feedback..."
-            value={followupNotes}
-            onChange={(e) => setFollowupNotes(e.target.value)}
-            rows={3}
-          />
-
-          <div className="p-3 rounded-xl bg-surface border border-border space-y-2 text-xs">
-            <p className="font-semibold text-text-primary flex items-center gap-1.5">
-              {followupVisibleToEmp ? <Eye className="h-3.5 w-3.5 text-brand-600" /> : <EyeOff className="h-3.5 w-3.5 text-text-muted" />}
-              <span>Employee Portal Visibility Controls</span>
-            </p>
-            <label className="flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={followupVisibleToEmp}
-                onChange={(e) => setFollowupVisibleToEmp(e.target.checked)}
-                className="h-3.5 w-3.5 rounded border-border text-brand-600"
-              />
-              <span className="text-text-secondary">Show this follow-up to the assigned employee</span>
-            </label>
-            {followupVisibleToEmp && (
-              <label className="flex items-center gap-2 cursor-pointer pl-5">
-                <input
-                  type="checkbox"
-                  checked={followupHideDetails}
-                  onChange={(e) => setFollowupHideDetails(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded border-border text-brand-600"
-                />
-                <span className="text-text-secondary">Hide confidential talking points/notes from employee</span>
-              </label>
-            )}
-          </div>
         </div>
       </Modal>
 
@@ -2117,7 +2123,7 @@ function AdminProjectDetailContent() {
               <div>
                 <p className="text-text-muted">Time Logged</p>
                 <p className="font-bold font-mono text-brand-700 mt-0.5">
-                  {viewingTask.totalLoggedMinutes || 0} mins
+                  {formatMinutesAsHoursMinutes(viewingTask.totalLoggedMinutes)}
                 </p>
               </div>
             </div>
@@ -2145,6 +2151,48 @@ function AdminProjectDetailContent() {
                 </div>
               )}
             </div>
+
+            <div>
+              <p className="font-semibold text-text-muted uppercase tracking-wider text-[11px] mb-1.5">
+                Punch Timelist ({viewingTaskPunches.length})
+              </p>
+              {loadingViewingPunches ? (
+                <p className="text-text-muted py-2">Loading punch sessions...</p>
+              ) : viewingTaskPunches.length === 0 ? (
+                <p className="text-text-muted italic">No punch sessions recorded yet.</p>
+              ) : (
+                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                  {viewingTaskPunches.map((punch, idx) => {
+                    const empName =
+                      punch.employeeName ||
+                      employees.find((e) => e.id === punch.employeeId)?.fullName ||
+                      'Staff'
+                    return (
+                      <div
+                        key={punch.id || idx}
+                        className="p-2.5 rounded-lg border border-border bg-white flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-semibold text-text-primary">{empName}</p>
+                          <p className="text-[11px] text-text-muted">
+                            {formatDateTime(punch.startTime)}
+                            {punch.endTime ? ` → ${formatDateTime(punch.endTime)}` : ' → Active'}
+                          </p>
+                          {punch.notes && (
+                            <p className="text-[11px] text-text-secondary mt-0.5 line-clamp-1">
+                              {punch.notes}
+                            </p>
+                          )}
+                        </div>
+                        <span className="font-mono font-bold text-brand-700 bg-brand-50 px-2 py-0.5 rounded border border-brand-200 whitespace-nowrap">
+                          {formatSecondsAsHoursMinutes(punch.durationSeconds)}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </Modal>
@@ -2163,13 +2211,20 @@ function AdminProjectDetailContent() {
               <div>
                 <p className="text-text-muted">Assigned Team Member:</p>
                 <p className="font-semibold text-text-primary mt-0.5">
-                  {employees.find((e) => e.id === selectedTaskForPunches.assignedToId)?.fullName || 'Unassigned'}
+                  {getTaskAssigneeNames(selectedTaskForPunches).join(', ') || 'Unassigned'}
                 </p>
               </div>
               <div>
                 <p className="text-text-muted">Total Recorded Time:</p>
                 <p className="font-bold text-base text-brand-700 mt-0.5 font-mono">
-                  {selectedTaskForPunches.totalLoggedMinutes || 0} minutes
+                  {formatMinutesAsHoursMinutes(
+                    taskPunchesList.length > 0
+                      ? Math.round(
+                          taskPunchesList.reduce((acc, p) => acc + (p.durationSeconds || 0), 0) /
+                            60,
+                        ) || selectedTaskForPunches.totalLoggedMinutes
+                      : selectedTaskForPunches.totalLoggedMinutes,
+                  )}
                 </p>
               </div>
               <div>
@@ -2192,25 +2247,27 @@ function AdminProjectDetailContent() {
           ) : (
             <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
               {taskPunchesList.map((punch, idx) => {
-                const durationMins = Math.round((punch.durationSeconds || 0) / 60)
                 const empName = punch.employeeName || employees.find((e) => e.id === punch.employeeId)?.fullName || 'Staff'
                 return (
                   <div key={punch.id || idx} className="p-3 rounded-xl border border-border bg-white text-xs space-y-1.5 hover:border-slate-300 transition-colors">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-semibold text-text-primary">{empName}</span>
                         {punch.statusAtStop && (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700 capitalize">
                             Status: {punch.statusAtStop.replace('_', ' ')}
                           </span>
                         )}
+                        {punch.autoPunched && (
+                          <Badge variant="amber" size="sm">8h Auto-Punch</Badge>
+                        )}
                       </div>
-                      <span className="font-mono font-bold text-brand-700 bg-brand-50 px-2 py-0.5 rounded border border-brand-200">
-                        {durationMins > 0 ? `${durationMins} mins` : `${punch.durationSeconds || 0}s`}
+                      <span className="font-mono font-bold text-brand-700 bg-brand-50 px-2 py-0.5 rounded border border-brand-200 whitespace-nowrap">
+                        {formatSecondsAsHoursMinutes(punch.durationSeconds)}
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2 text-text-muted text-[11px]">
+                    <div className="flex items-center gap-2 text-text-muted text-[11px] flex-wrap">
                       <span>Started: {formatDateTime(punch.startTime)}</span>
                       {punch.endTime && (
                         <>
@@ -2242,6 +2299,194 @@ function AdminProjectDetailContent() {
           </div>
         </div>
       </Modal>
+
+      {/* Edit Project Title, Scope, Priority & Project-Only Services Modal */}
+      <Modal
+        isOpen={isEditProjectModalOpen}
+        onClose={() => !isSavingProjectDetails && setIsEditProjectModalOpen(false)}
+        title="Edit Project Details"
+        description="Update project title, deliverable brief, priority, or project-only services"
+        size="md"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setIsEditProjectModalOpen(false)}
+              disabled={isSavingProjectDetails}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="edit-project-details-form"
+              variant="primary"
+              size="sm"
+              isLoading={isSavingProjectDetails}
+            >
+              Save Project Changes
+            </Button>
+          </>
+        }
+      >
+        <form id="edit-project-details-form" onSubmit={handleSaveProjectDetails} className="space-y-4">
+          <Input
+            label="Project Title"
+            value={editProjectName}
+            onChange={(e) => setEditProjectName(e.target.value)}
+            required
+          />
+
+          <Textarea
+            label="Deliverable Scope & Brief"
+            value={editProjectDesc}
+            onChange={(e) => setEditProjectDesc(e.target.value)}
+            rows={4}
+          />
+
+          <div>
+            <label className="text-xs font-semibold text-text-primary block mb-1.5">
+              Priority
+            </label>
+            <select
+              value={editProjectPriority}
+              onChange={(e) => setEditProjectPriority(e.target.value as ProjectPriority)}
+              className="w-full h-10 rounded-lg border border-border bg-white px-3 text-xs text-text-primary"
+            >
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="urgent">Urgent</option>
+            </select>
+          </div>
+
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-text-primary block">
+              Project-Only Custom Services
+            </label>
+            <div className="flex flex-wrap gap-1.5">
+              {editCustomServices.map((svc) => (
+                <span
+                  key={svc}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-brand-50 border border-brand-200 text-xs font-medium text-brand-700"
+                >
+                  <span>{svc}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditCustomServices((prev) => prev.filter((item) => item !== svc))
+                    }
+                    className="hover:text-danger cursor-pointer"
+                    aria-label={`Remove ${svc}`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+            <div className="flex items-center gap-2">
+              <Input
+                placeholder="Add service for this project only..."
+                value={newCustomServiceInput}
+                onChange={(e) => setNewCustomServiceInput(e.target.value)}
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  const trimmed = newCustomServiceInput.trim()
+                  if (
+                    trimmed &&
+                    !editCustomServices.some((s) => s.toLowerCase() === trimmed.toLowerCase())
+                  ) {
+                    setEditCustomServices((prev) => [...prev, trimmed])
+                  }
+                  setNewCustomServiceInput('')
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Add</span>
+              </Button>
+            </div>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Edit Assigned Staff Modal */}
+      <Modal
+        isOpen={isStaffModalOpen}
+        onClose={() => !isSavingStaff && setIsStaffModalOpen(false)}
+        title="Edit Assigned Staff"
+        description="Assign or update Lead / Primary Manager and Collaborators on this project"
+        size="md"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setIsStaffModalOpen(false)}
+              disabled={isSavingStaff}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form="edit-assigned-staff-form"
+              variant="primary"
+              size="sm"
+              isLoading={isSavingStaff}
+            >
+              Save Staff Assignment
+            </Button>
+          </>
+        }
+      >
+        <form id="edit-assigned-staff-form" onSubmit={handleSaveAssignedStaff} className="space-y-4">
+          <div>
+            <label className="text-xs font-semibold text-text-primary block mb-1.5">
+              Lead / Primary Manager
+            </label>
+            <select
+              value={editPrimaryEmpId}
+              onChange={(e) => setEditPrimaryEmpId(e.target.value)}
+              className="w-full h-10 rounded-lg border border-border bg-white px-3 text-xs text-text-primary"
+            >
+              <option value="">-- Unassigned --</option>
+              {employees
+                .filter((emp) => emp.status === 'active')
+                .map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.fullName} ({emp.designation})
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-xs font-semibold text-text-primary block mb-1.5">
+              Collaborators (Multiple Staff)
+            </label>
+            <MultiEmployeeSelect
+              employees={employees.filter((emp) => emp.id !== editPrimaryEmpId)}
+              selectedIds={editCollaboratorIds}
+              onChange={setEditCollaboratorIds}
+              placeholder="Select collaborating staff..."
+            />
+          </div>
+        </form>
+      </Modal>
+
+      {/* Password-Protected Project Delete Modal */}
+      <PasswordDeleteModal
+        isOpen={isDeleteProjectOpen}
+        onClose={() => setIsDeleteProjectOpen(false)}
+        onConfirm={handleDeleteProject}
+        entityLabel="Project"
+        entityName={project.name}
+      />
     </ContentWrapper>
   )
 }

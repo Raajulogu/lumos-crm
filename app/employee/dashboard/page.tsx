@@ -26,7 +26,6 @@ import type { Project, Client, FollowUp, FollowUpEvaluation, ProjectTask } from 
 import {
   Briefcase,
   AlertTriangle,
-  Calendar,
   Phone,
   ArrowRight,
   AlertCircle,
@@ -42,6 +41,7 @@ import { useAuth } from '@/lib/auth-context'
 import { useTaskTimer } from '@/lib/task-timer-context'
 import {
   formatDate,
+  formatMinutesAsHoursMinutes,
   getStatusLabel,
   getStatusColor,
   getPriorityColor,
@@ -74,6 +74,7 @@ function EmployeeDashboardContent() {
   const [followups, setFollowups] = useState<FollowUp[]>([])
   const [myTasks, setMyTasks] = useState<ProjectTask[]>([])
   const [taskSearch, setTaskSearch] = useState('')
+  const [showAllDashboardTasks, setShowAllDashboardTasks] = useState(true)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -223,34 +224,43 @@ function EmployeeDashboardContent() {
     })
   }, [myTasks, taskSearch, getTaskProjectDisplay])
 
+  const inProgressTaskCount = useMemo(
+    () => myTasks.filter((t) => t.status === 'in_progress').length,
+    [myTasks],
+  )
+  const todoTaskCount = useMemo(
+    () => myTasks.filter((t) => t.status === 'todo').length,
+    [myTasks],
+  )
+
   const statCards = [
     {
-      label: 'My Active Projects',
-      value: activeProjects.length,
-      icon: Briefcase,
+      label: 'My Tasks',
+      value: myTasks.length,
+      icon: ListTodo,
       color: 'text-brand-700',
       bg: 'bg-brand-100',
     },
     {
-      label: 'Overdue Deliveries',
-      value: overdueProjects.length,
-      icon: AlertTriangle,
-      color: 'text-danger',
-      bg: 'bg-danger-light',
-    },
-    {
-      label: 'Due in 7 Days',
-      value: upcomingDeadlines.length,
-      icon: Calendar,
+      label: 'In Progress',
+      value: inProgressTaskCount,
+      icon: Clock,
       color: 'text-warning-dark',
       bg: 'bg-warning-light',
     },
     {
-      label: 'Pending Follow-ups',
-      value: myFollowUps.length,
-      icon: Phone,
+      label: 'My Projects',
+      value: activeProjects.length,
+      icon: Briefcase,
       color: 'text-success-dark',
       bg: 'bg-success-light',
+    },
+    {
+      label: overdueProjects.length > 0 ? 'Overdue Projects' : 'Due in 7 Days',
+      value: overdueProjects.length > 0 ? overdueProjects.length : upcomingDeadlines.length,
+      icon: AlertTriangle,
+      color: overdueProjects.length > 0 ? 'text-danger' : 'text-purple-dark',
+      bg: overdueProjects.length > 0 ? 'bg-danger-light' : 'bg-purple-light',
     },
   ]
 
@@ -267,7 +277,7 @@ function EmployeeDashboardContent() {
     <ContentWrapper>
       <PageHeader
         title={`Welcome, ${activeEmployeeName}!`}
-        description={`${activeEmployeeRole} • Active assignments, deadline tracking, and client doubts.`}
+        description={`${activeEmployeeRole} • ${inProgressTaskCount} active tasks, ${todoTaskCount} to do`}
         action={
           <div className="flex items-center gap-2">
             <Link href="/employee/tasks?action=add">
@@ -380,6 +390,25 @@ function EmployeeDashboardContent() {
             })}
       </div>
 
+      {/* AFFIXX Workspace & Attendance Model Grid (Today / Week / Month Calendar) */}
+      {!loading && (
+        <div className="mb-6">
+          <AffixxDashboardWidget
+            tasks={myTasks}
+            projects={myProjects}
+            clients={clients}
+            onStartTask={(task) =>
+              startTaskTimer({
+                id: task.id,
+                title: task.title,
+                projectId: task.projectId,
+                projectName: getTaskProjectDisplay(task),
+              })
+            }
+          />
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mt-6">
         {/* Left Column (2 Cols): Actionable Tasks & Assigned Projects */}
         <div className="lg:col-span-2 space-y-6">
@@ -387,17 +416,36 @@ function EmployeeDashboardContent() {
           <Card padding="md">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
               <div>
-                <h3 className="text-sm font-semibold text-text-primary">My Actionable Tasks</h3>
+                <h3 className="text-sm font-semibold text-text-primary">
+                  My Actionable Tasks ({filteredTasks.length})
+                </h3>
                 <p className="text-xs text-text-muted mt-0.5">
-                  Direct deliverables delegated to you across active projects
+                  Punch directly on any task below to track your work hours
                 </p>
               </div>
-              <SearchBar
-                value={taskSearch}
-                onChange={setTaskSearch}
-                placeholder="Search tasks or project..."
-                className="w-full sm:w-64"
-              />
+              <div className="flex items-center gap-2 flex-wrap">
+                <SearchBar
+                  value={taskSearch}
+                  onChange={setTaskSearch}
+                  placeholder="Search tasks or project..."
+                  className="w-full sm:w-56"
+                />
+                {filteredTasks.length > 8 && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setShowAllDashboardTasks((v) => !v)}
+                  >
+                    {showAllDashboardTasks ? 'Compact (8)' : `Show All (${filteredTasks.length})`}
+                  </Button>
+                )}
+                <Link href="/employee/tasks">
+                  <Button variant="ghost" size="sm">
+                    All Tasks →
+                  </Button>
+                </Link>
+              </div>
             </div>
 
             {loading ? (
@@ -416,7 +464,7 @@ function EmployeeDashboardContent() {
               </div>
             ) : (
               <div className="divide-y divide-border">
-                {(taskSearch ? filteredTasks : filteredTasks.slice(0, 6)).map((task) => {
+                {(taskSearch || showAllDashboardTasks ? filteredTasks : filteredTasks.slice(0, 8)).map((task) => {
                   const isTaskActive = activePunch?.taskId === task.id
                   const projectLabel = getTaskProjectDisplay(task)
 
@@ -445,7 +493,7 @@ function EmployeeDashboardContent() {
                           </span>
                         </div>
                         <p className="text-xs text-text-muted mt-0.5 truncate">
-                          Project: <strong className="text-text-secondary">{projectLabel}</strong> • Logged: {task.totalLoggedMinutes || 0}m
+                          Project: <strong className="text-text-secondary">{projectLabel}</strong> • Logged: {formatMinutesAsHoursMinutes(task.totalLoggedMinutes)}
                         </p>
                       </div>
 
@@ -671,9 +719,6 @@ function EmployeeDashboardContent() {
               </div>
             )}
           </Card>
-
-          {/* AFFIXX Workspace & HRMS Overview Widget */}
-          <AffixxDashboardWidget tasks={myTasks} />
         </div>
       </div>
 

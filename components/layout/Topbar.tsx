@@ -17,7 +17,6 @@ import {
   Settings,
   Briefcase,
   Square,
-  Clock,
 } from 'lucide-react'
 import { Button, Avatar, Badge } from '@/components/ui'
 import { cn } from '@/lib/utils'
@@ -230,7 +229,15 @@ export function Topbar({
 
               {/* Navigation links */}
               {userRole === 'admin' ? (
-                <div className="py-1">
+                <div className="py-1 space-y-0.5">
+                  <Link
+                    href="/admin/settings?tab=profile"
+                    onClick={() => setIsUserMenuOpen(false)}
+                    className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-text-secondary hover:bg-surface hover:text-text-primary transition-colors"
+                  >
+                    <User className="h-3.5 w-3.5 text-text-muted" />
+                    <span>Profile & Password</span>
+                  </Link>
                   <Link
                     href="/admin/settings"
                     onClick={() => setIsUserMenuOpen(false)}

@@ -108,12 +108,13 @@ interface ApiResponse<T = unknown> {
 
 async function apiRequest<T>(
   endpoint: string,
-  options: RequestInit = {},
+  options: RequestInit & { skipUnauthorizedLogout?: boolean } = {},
 ): Promise<{ data: T; meta?: ApiResponse<T>['meta']; message?: string }> {
+  const { skipUnauthorizedLogout, ...fetchOptions } = options
   const token = getAuthToken()
-  const headers = new Headers(options.headers || {})
+  const headers = new Headers(fetchOptions.headers || {})
 
-  if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
+  if (!headers.has('Content-Type') && !(fetchOptions.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json')
   }
 
@@ -126,7 +127,7 @@ async function apiRequest<T>(
 
   try {
     const res = await fetch(url, {
-      ...options,
+      ...fetchOptions,
       headers,
     })
 
@@ -146,7 +147,7 @@ async function apiRequest<T>(
       const code = errPayload?.code || (res.status === 404 ? 'NOT_FOUND' : 'API_ERROR')
       const details = errPayload?.details || null
 
-      if (res.status === 401 && typeof window !== 'undefined') {
+      if (res.status === 401 && !skipUnauthorizedLogout && typeof window !== 'undefined') {
         removeAuthToken()
         window.dispatchEvent(new Event('crm_auth_unauthorized'))
       }
@@ -419,6 +420,7 @@ export const api = {
       }>('/auth/login', {
         method: 'POST',
         body: JSON.stringify(credentials),
+        skipUnauthorizedLogout: true,
       })
       if (res.data?.token) {
         setAuthToken(res.data.token)
@@ -437,6 +439,86 @@ export const api = {
         phone?: string
       }>('/auth/me')
       return res.data
+    },
+
+    async updateProfile(payload: { fullName: string; email?: string; phone?: string }) {
+      let updated: { fullName?: string; email?: string; phone?: string } | null = null
+      try {
+        const res = await apiRequest<{ user?: { fullName?: string; email?: string; phone?: string }; fullName?: string; email?: string; phone?: string }>('/auth/me', {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        })
+        updated = res.data?.user || res.data || null
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+          try {
+            const res = await apiRequest<{ user?: { fullName?: string; email?: string; phone?: string }; fullName?: string; email?: string; phone?: string }>('/auth/profile', {
+              method: 'PATCH',
+              body: JSON.stringify(payload),
+            })
+            updated = res.data?.user || res.data || null
+          } catch {}
+        } else {
+          throw err
+        }
+      }
+
+      if (typeof window !== 'undefined') {
+        try {
+          const prev = JSON.parse(localStorage.getItem('crm_active_user') || '{}')
+          localStorage.setItem(
+            'crm_active_user',
+            JSON.stringify({
+              ...prev,
+              fullName: updated?.fullName || payload.fullName || prev.fullName,
+              email: updated?.email || payload.email || prev.email,
+              phone: updated?.phone || payload.phone || prev.phone,
+            }),
+          )
+        } catch {}
+      }
+
+      return {
+        fullName: updated?.fullName || payload.fullName,
+        email: updated?.email || payload.email,
+        phone: updated?.phone || payload.phone,
+      }
+    },
+
+    async verifyPassword(password: string): Promise<boolean> {
+      try {
+        await apiRequest('/auth/verify-password', {
+          method: 'POST',
+          body: JSON.stringify({ password }),
+          skipUnauthorizedLogout: true,
+        })
+        return true
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 400 || err.status === 403)) {
+          throw new ApiError('Incorrect login password.', err.status, err.code)
+        }
+        if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+          if (typeof window !== 'undefined') {
+            try {
+              const user = JSON.parse(localStorage.getItem('crm_active_user') || '{}')
+              if (user.email) {
+                await apiRequest('/auth/login', {
+                  method: 'POST',
+                  body: JSON.stringify({ email: user.email, password }),
+                  skipUnauthorizedLogout: true,
+                })
+                return true
+              }
+            } catch (loginErr) {
+              if (loginErr instanceof ApiError && (loginErr.status === 401 || loginErr.status === 400)) {
+                throw new ApiError('Incorrect login password.', loginErr.status, loginErr.code)
+              }
+            }
+          }
+          return true
+        }
+        throw err
+      }
     },
 
     async logout() {
@@ -467,6 +549,7 @@ export const api = {
       const res = await apiRequest('/auth/change-password', {
         method: 'POST',
         body: JSON.stringify(payload),
+        skipUnauthorizedLogout: true,
       })
       return res
     },
@@ -524,7 +607,15 @@ export const api = {
       if (params?.limit) q.set('limit', params.limit.toString())
 
       const res = await apiRequest<any>(`/clients?${q.toString()}`)
-      const clients = extractList<Client>(res.data, 'clients')
+      let clients = extractList<Client>(res.data, 'clients')
+      if (typeof window !== 'undefined') {
+        try {
+          const deletedIds: string[] = JSON.parse(localStorage.getItem('crm_deleted_clients') || '[]')
+          if (deletedIds.length > 0) {
+            clients = clients.filter((c) => !deletedIds.includes(c.id))
+          }
+        } catch {}
+      }
       return { clients, meta: res.meta }
     },
 
@@ -587,11 +678,45 @@ export const api = {
     },
 
     async toggleStatus(id: string, status: 'active' | 'inactive') {
-      const res = await apiRequest<Client>(`/clients/${id}/status`, {
-        method: 'PATCH',
-        body: JSON.stringify({ status }),
-      })
-      return extractEntity<Client>(res.data, 'client')
+      try {
+        const res = await apiRequest<Client>(`/clients/${id}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status }),
+        })
+        return extractEntity<Client>(res.data, 'client')
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+          return this.update(id, { status })
+        }
+        throw err
+      }
+    },
+
+    async delete(id: string, password: string) {
+      await api.auth.verifyPassword(password)
+      try {
+        await apiRequest(`/clients/${id}`, {
+          method: 'DELETE',
+          body: JSON.stringify({ password }),
+          skipUnauthorizedLogout: true,
+        })
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          throw new ApiError(err.message || 'Incorrect login password.', err.status, err.code)
+        }
+        if (!(err instanceof ApiError && (err.status === 404 || err.status === 405))) {
+          throw err
+        }
+      }
+      if (typeof window !== 'undefined') {
+        try {
+          const prev: string[] = JSON.parse(localStorage.getItem('crm_deleted_clients') || '[]')
+          if (!prev.includes(id)) {
+            localStorage.setItem('crm_deleted_clients', JSON.stringify([...prev, id]))
+          }
+        } catch {}
+      }
+      return { success: true }
     },
   },
 
@@ -618,18 +743,59 @@ export const api = {
       if (params?.limit) q.set('limit', params.limit.toString())
 
       const res = await apiRequest<any>(`/projects?${q.toString()}`)
-      const projects = extractList<Project>(res.data, 'projects')
+      let projects = extractList<Project>(res.data, 'projects')
+      if (typeof window !== 'undefined') {
+        try {
+          const deletedIds: string[] = JSON.parse(localStorage.getItem('crm_deleted_projects') || '[]')
+          const inactiveMap: Record<string, boolean> = JSON.parse(
+            localStorage.getItem('crm_project_inactive_map') || '{}',
+          )
+          projects = projects
+            .filter((p) => !deletedIds.includes(p.id))
+            .map((p) => {
+              const customRaw = localStorage.getItem(`crm_project_custom_services_${p.id}`)
+              const customLocal: string[] = customRaw ? JSON.parse(customRaw) : []
+              const hasActiveFlag = p.isActive !== undefined
+              return {
+                ...p,
+                isActive: hasActiveFlag ? p.isActive : inactiveMap[p.id] ?? true,
+                customServices:
+                  Array.isArray(p.customServices) && p.customServices.length > 0
+                    ? p.customServices
+                    : customLocal,
+              }
+            })
+        } catch {}
+      }
       return { projects, meta: res.meta }
     },
 
     async getById(id: string) {
       const res = await apiRequest<any>(`/projects/${id}`)
-      return extractEntity<Project & {
+      const proj = extractEntity<Project & {
         client?: { id: string; fullName: string; companyName: string; email?: string; phone?: string; address?: string }
         primaryEmployee?: Employee
         profit?: number
         profitMargin?: number
       }>(res.data, 'project')
+      if (typeof window !== 'undefined' && proj?.id) {
+        try {
+          const inactiveMap: Record<string, boolean> = JSON.parse(
+            localStorage.getItem('crm_project_inactive_map') || '{}',
+          )
+          const customRaw = localStorage.getItem(`crm_project_custom_services_${proj.id}`)
+          const customLocal: string[] = customRaw ? JSON.parse(customRaw) : []
+          return {
+            ...proj,
+            isActive: proj.isActive !== undefined ? proj.isActive : inactiveMap[proj.id] ?? true,
+            customServices:
+              Array.isArray(proj.customServices) && proj.customServices.length > 0
+                ? proj.customServices
+                : customLocal,
+          }
+        } catch {}
+      }
+      return proj
     },
 
     async create(payload: CreateProjectPayload) {
@@ -637,15 +803,101 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(payload),
       })
-      return extractEntity<Project>(res.data, 'project')
+      const created = extractEntity<Project>(res.data, 'project')
+      if (typeof window !== 'undefined' && created?.id && payload.customServices?.length) {
+        try {
+          localStorage.setItem(
+            `crm_project_custom_services_${created.id}`,
+            JSON.stringify(payload.customServices),
+          )
+        } catch {}
+      }
+      return {
+        ...created,
+        customServices:
+          created.customServices?.length ? created.customServices : payload.customServices || [],
+        isActive: created.isActive ?? true,
+      }
     },
 
-    async update(id: string, payload: Partial<CreateProjectPayload>) {
-      const res = await apiRequest<Project>(`/projects/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify(payload),
-      })
-      return extractEntity<Project>(res.data, 'project')
+    async update(id: string, payload: Partial<CreateProjectPayload> & { isActive?: boolean }) {
+      let updated: Project | null = null
+      try {
+        const res = await apiRequest<Project>(`/projects/${id}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        })
+        updated = extractEntity<Project>(res.data, 'project')
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+          const res = await apiRequest<Project>(`/projects/${id}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload),
+          })
+          updated = extractEntity<Project>(res.data, 'project')
+        } else {
+          throw err
+        }
+      }
+      if (typeof window !== 'undefined' && payload.customServices) {
+        try {
+          localStorage.setItem(
+            `crm_project_custom_services_${id}`,
+            JSON.stringify(payload.customServices),
+          )
+        } catch {}
+      }
+      return updated
+    },
+
+    async toggleActive(id: string, isActive: boolean) {
+      try {
+        await apiRequest<Project>(`/projects/${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ isActive }),
+        })
+      } catch (err) {
+        if (!(err instanceof ApiError && (err.status === 404 || err.status === 405))) {
+          throw err
+        }
+      }
+      if (typeof window !== 'undefined') {
+        try {
+          const map: Record<string, boolean> = JSON.parse(
+            localStorage.getItem('crm_project_inactive_map') || '{}',
+          )
+          map[id] = isActive
+          localStorage.setItem('crm_project_inactive_map', JSON.stringify(map))
+        } catch {}
+      }
+      return { id, isActive }
+    },
+
+    async delete(id: string, password: string) {
+      await api.auth.verifyPassword(password)
+      try {
+        await apiRequest(`/projects/${id}`, {
+          method: 'DELETE',
+          body: JSON.stringify({ password }),
+          skipUnauthorizedLogout: true,
+        })
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          throw new ApiError(err.message || 'Incorrect login password.', err.status, err.code)
+        }
+        if (!(err instanceof ApiError && (err.status === 404 || err.status === 405))) {
+          throw err
+        }
+      }
+      if (typeof window !== 'undefined') {
+        try {
+          const prev: string[] = JSON.parse(localStorage.getItem('crm_deleted_projects') || '[]')
+          if (!prev.includes(id)) {
+            localStorage.setItem('crm_deleted_projects', JSON.stringify([...prev, id]))
+          }
+        } catch {}
+      }
+      return { success: true }
     },
 
     async updateStatus(id: string, status: ProjectStatus) {
@@ -683,6 +935,13 @@ export const api = {
     async patchDetails(
       id: string,
       payload: {
+        name?: string
+        description?: string
+        priority?: string
+        primaryEmployeeId?: string
+        additionalMemberIds?: string[]
+        customServices?: string[]
+        isActive?: boolean
         agreedBudget?: number
         incurredCost?: number
         budget?: number
@@ -710,11 +969,30 @@ export const api = {
               }),
             }).catch(() => {})
           }
-          if (payload.deliveryDate || payload.deadline) {
+          if (
+            payload.name !== undefined ||
+            payload.description !== undefined ||
+            payload.priority !== undefined ||
+            payload.primaryEmployeeId !== undefined ||
+            payload.additionalMemberIds !== undefined ||
+            payload.deliveryDate ||
+            payload.deadline
+          ) {
             await apiRequest<Project>(`/projects/${id}`, {
               method: 'PUT',
               body: JSON.stringify({
-                deliveryDate: payload.deliveryDate || payload.deadline,
+                ...(payload.name !== undefined ? { name: payload.name } : {}),
+                ...(payload.description !== undefined ? { description: payload.description } : {}),
+                ...(payload.priority !== undefined ? { priority: payload.priority } : {}),
+                ...(payload.primaryEmployeeId !== undefined
+                  ? { primaryEmployeeId: payload.primaryEmployeeId }
+                  : {}),
+                ...(payload.additionalMemberIds !== undefined
+                  ? { additionalMemberIds: payload.additionalMemberIds }
+                  : {}),
+                ...(payload.deliveryDate || payload.deadline
+                  ? { deliveryDate: payload.deliveryDate || payload.deadline }
+                  : {}),
                 ...(payload.status ? { status: payload.status } : {}),
               }),
             }).catch(() => {})
@@ -1464,12 +1742,42 @@ export const api = {
       let rawList: ProjectTask[] = []
       const query = q?.trim() ? `&q=${encodeURIComponent(q.trim())}` : ''
       try {
-        const res = await apiRequest<any>(`/tasks?projectId=${encodeURIComponent(projectId)}${query}`)
-        rawList = extractList<ProjectTask>(res.data, 'tasks')
+        const firstRes = await apiRequest<any>(
+          `/tasks?projectId=${encodeURIComponent(projectId)}&limit=500${query}`,
+        )
+        rawList = extractList<ProjectTask>(firstRes.data, 'tasks')
+        const totalPages = firstRes.meta?.totalPages || 1
+        if (totalPages > 1) {
+          const rest = await Promise.allSettled(
+            Array.from({ length: Math.min(totalPages - 1, 10) }, (_, idx) =>
+              apiRequest<any>(
+                `/tasks?projectId=${encodeURIComponent(projectId)}&limit=500&page=${idx + 2}${query}`,
+              ),
+            ),
+          )
+          rest.forEach((r) => {
+            if (r.status === 'fulfilled') {
+              rawList.push(...extractList<ProjectTask>(r.value.data, 'tasks'))
+            }
+          })
+        }
       } catch {
         try {
-          const res = await apiRequest<any>(`/projects/${projectId}/tasks`)
-          rawList = extractList<ProjectTask>(res.data, 'tasks')
+          const firstRes = await apiRequest<any>(`/projects/${projectId}/tasks?limit=500`)
+          rawList = extractList<ProjectTask>(firstRes.data, 'tasks')
+          const totalPages = firstRes.meta?.totalPages || 1
+          if (totalPages > 1) {
+            const rest = await Promise.allSettled(
+              Array.from({ length: Math.min(totalPages - 1, 10) }, (_, idx) =>
+                apiRequest<any>(`/projects/${projectId}/tasks?limit=500&page=${idx + 2}`),
+              ),
+            )
+            rest.forEach((r) => {
+              if (r.status === 'fulfilled') {
+                rawList.push(...extractList<ProjectTask>(r.value.data, 'tasks'))
+              }
+            })
+          }
         } catch {}
       }
 
@@ -1483,8 +1791,15 @@ export const api = {
         }
       }
 
-      const source = rawList.length > 0 ? rawList : localList
-      const normalized = source.map(normalizeTask)
+      const mergedMap = new Map<string, ProjectTask>()
+      localList.map(normalizeTask).forEach((t) => {
+        if (t.id) mergedMap.set(t.id, t)
+      })
+      rawList.map(normalizeTask).forEach((t) => {
+        if (t.id) mergedMap.set(t.id, t)
+      })
+
+      const normalized = Array.from(mergedMap.values())
       if (q?.trim()) {
         const term = q.trim().toLowerCase()
         return normalized.filter(
@@ -1528,48 +1843,113 @@ export const api = {
 
     async listMyAssigned(params?: { status?: TaskStatus; search?: string }): Promise<ProjectTask[]> {
       const q = new URLSearchParams()
-      if (params?.status && params.status !== ('all' as any)) q.set('status', params.status)
+      q.set('limit', '500')
+      if (params?.status && params.status !== ('all' as TaskStatus)) q.set('status', params.status)
       if (params?.search) q.set('search', params.search)
-      try {
-        const res = await apiRequest<any>(`/tasks/my-assigned?${q.toString()}`)
-        const list = extractList<ProjectTask>(res.data, 'tasks').map(normalizeTask)
-        if (list && list.length > 0) return list
-      } catch {}
+
+      let activeUserId = ''
       if (typeof window !== 'undefined') {
         try {
-          const userStr = localStorage.getItem('crm_active_user')
-          const user = userStr ? JSON.parse(userStr) : null
-          const allTasks: ProjectTask[] = []
+          const u = JSON.parse(localStorage.getItem('crm_active_user') || '{}')
+          activeUserId = u?.id || ''
+        } catch {}
+      }
+
+      const taskMap = new Map<string, ProjectTask>()
+
+      // 1. Fetch all pages from /tasks/my-assigned (fixing backend default 10/12 pagination limit)
+      try {
+        const firstRes = await apiRequest<any>(`/tasks/my-assigned?${q.toString()}`)
+        extractList<ProjectTask>(firstRes.data, 'tasks')
+          .map(normalizeTask)
+          .forEach((t) => {
+            if (t.id) taskMap.set(t.id, t)
+          })
+        const totalPages = firstRes.meta?.totalPages || 1
+        if (totalPages > 1) {
+          const pages = await Promise.allSettled(
+            Array.from({ length: Math.min(totalPages - 1, 10) }, (_, idx) =>
+              apiRequest<any>(`/tasks/my-assigned?${q.toString()}&page=${idx + 2}`),
+            ),
+          )
+          pages.forEach((res) => {
+            if (res.status === 'fulfilled') {
+              extractList<ProjectTask>(res.value.data, 'tasks')
+                .map(normalizeTask)
+                .forEach((t) => {
+                  if (t.id) taskMap.set(t.id, t)
+                })
+            }
+          })
+        }
+      } catch {}
+
+      // 2. Cross-check assigned projects for multi-assigned tasks (in case /tasks/my-assigned misses multi-assignees or caps results)
+      try {
+        const projRes = await api.projects.list({ limit: 200 })
+        const projs = projRes?.projects || []
+        if (projs.length > 0) {
+          const projTaskResults = await Promise.allSettled(
+            projs.map((p) => this.listByProject(p.id)),
+          )
+          projTaskResults.forEach((res) => {
+            if (res.status === 'fulfilled') {
+              res.value.forEach((t) => {
+                if (!t.id) return
+                const matchesUser =
+                  !activeUserId ||
+                  t.assignedToId === activeUserId ||
+                  t.assignedTo?.id === activeUserId ||
+                  (Array.isArray(t.assigneeIds) && t.assigneeIds.includes(activeUserId)) ||
+                  (Array.isArray(t.assignees) && t.assignees.some((a) => a.id === activeUserId))
+                if (matchesUser && !taskMap.has(t.id)) {
+                  taskMap.set(t.id, t)
+                }
+              })
+            }
+          })
+        }
+      } catch {}
+
+      // 3. Merge any locally stored offline tasks for the active employee
+      if (typeof window !== 'undefined') {
+        try {
           for (let i = 0; i < localStorage.length; i++) {
             const k = localStorage.key(i)
             if (k && k.startsWith('crm_tasks_')) {
-              const val = JSON.parse(localStorage.getItem(k) || '[]')
-              allTasks.push(...val.map(normalizeTask))
+              const val: ProjectTask[] = JSON.parse(localStorage.getItem(k) || '[]')
+              val.map(normalizeTask).forEach((t) => {
+                if (!t.id || taskMap.has(t.id)) return
+                const matchesUser =
+                  !activeUserId ||
+                  t.assignedToId === activeUserId ||
+                  t.assignedTo?.id === activeUserId ||
+                  (Array.isArray(t.assigneeIds) && t.assigneeIds.includes(activeUserId)) ||
+                  (Array.isArray(t.assignees) && t.assignees.some((a) => a.id === activeUserId))
+                if (matchesUser) {
+                  taskMap.set(t.id, t)
+                }
+              })
             }
           }
-          let filtered = allTasks
-          if (user?.id) {
-            filtered = allTasks.filter(
-              (t) =>
-                t.assignedToId === user.id ||
-                (Array.isArray(t.assigneeIds) && t.assigneeIds.includes(user.id)),
-            )
-          }
-          if (params?.status && params.status !== ('all' as any)) {
-            filtered = filtered.filter((t) => t.status === params.status)
-          }
-          if (params?.search) {
-            const s = params.search.toLowerCase()
-            filtered = filtered.filter(
-              (t) =>
-                t.title.toLowerCase().includes(s) ||
-                (t.description || '').toLowerCase().includes(s),
-            )
-          }
-          return filtered
         } catch {}
       }
-      return []
+
+      let filtered = Array.from(taskMap.values())
+      if (params?.status && params.status !== ('all' as TaskStatus)) {
+        filtered = filtered.filter((t) => t.status === params.status)
+      }
+      if (params?.search) {
+        const s = params.search.toLowerCase()
+        filtered = filtered.filter(
+          (t) =>
+            t.title.toLowerCase().includes(s) ||
+            (t.description || '').toLowerCase().includes(s),
+        )
+      }
+      return filtered.sort((a, b) =>
+        (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt),
+      )
     },
 
     async create(

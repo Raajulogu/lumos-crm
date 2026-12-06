@@ -57,6 +57,7 @@ function NewProjectForm() {
   const [name, setName] = useState('')
   const [clientId, setClientId] = useState(preselectedClientId)
   const [selectedCategories, setSelectedCategories] = useState<string[]>([])
+  const [customServices, setCustomServices] = useState<string[]>([])
   const [description, setDescription] = useState('')
   const [budget, setBudget] = useState('')
   const [actualCost, setActualCost] = useState('')
@@ -70,46 +71,42 @@ function NewProjectForm() {
   const [initialTasks, setInitialTasks] = useState<string[]>([])
   const [taskInput, setTaskInput] = useState('')
 
-  // Add Service Category Modal state
+  // Add Project-Only Custom Service Modal state
   const [isAddServiceModalOpen, setIsAddServiceModalOpen] = useState(false)
   const [newServiceName, setNewServiceName] = useState('')
-  const [newServiceDesc, setNewServiceDesc] = useState('')
-  const [newServiceColor, setNewServiceColor] = useState('#3b82f6')
   const [serviceError, setServiceError] = useState('')
-  const [isSavingService, setIsSavingService] = useState(false)
 
-  async function handleCreateServiceCategory(e: React.FormEvent) {
+  function handleAddCustomService(e: React.FormEvent) {
     e.preventDefault()
     setServiceError('')
     const trimmed = newServiceName.trim()
     if (!trimmed) {
-      setServiceError('Service category name is required.')
+      setServiceError('Service name is required.')
       return
     }
-    if (categories.some((c) => c.name.toLowerCase() === trimmed.toLowerCase())) {
-      setServiceError('This service category already exists.')
+    const existingGlobal = categories.find(
+      (c) => c.name.toLowerCase() === trimmed.toLowerCase(),
+    )
+    if (existingGlobal) {
+      if (!selectedCategories.includes(existingGlobal.id)) {
+        setSelectedCategories((prev) => [...prev, existingGlobal.id])
+      }
+      setNewServiceName('')
+      setIsAddServiceModalOpen(false)
+      return
+    }
+    if (customServices.some((s) => s.toLowerCase() === trimmed.toLowerCase())) {
+      setServiceError('This service is already added to this project.')
       return
     }
 
-    setIsSavingService(true)
-    try {
-      const created = await api.settings.createCategory({
-        name: trimmed,
-        description: newServiceDesc.trim() || undefined,
-        color: newServiceColor,
-      })
-      setCategories((prev) => [...prev, created])
-      setSelectedCategories((prev) => [...prev, created.id])
-      setNewServiceName('')
-      setNewServiceDesc('')
-      setIsAddServiceModalOpen(false)
-    } catch (err: unknown) {
-      setServiceError(
-        err instanceof Error ? err.message : 'Failed to create service category.',
-      )
-    } finally {
-      setIsSavingService(false)
-    }
+    setCustomServices((prev) => [...prev, trimmed])
+    setNewServiceName('')
+    setIsAddServiceModalOpen(false)
+  }
+
+  function removeCustomService(serviceName: string) {
+    setCustomServices((prev) => prev.filter((s) => s !== serviceName))
   }
 
   function addInitialTask() {
@@ -169,8 +166,8 @@ function NewProjectForm() {
     const errs: typeof errors = {}
     if (!name.trim()) errs.name = 'Project title is required'
     if (!clientId) errs.clientId = 'Please select a client account'
-    if (selectedCategories.length === 0)
-      errs.categories = 'Select at least one service category'
+    if (selectedCategories.length === 0 && customServices.length === 0)
+      errs.categories = 'Select or add at least one service'
     if (!budget || isNaN(Number(budget)) || Number(budget) <= 0)
       errs.budget = 'Please enter a valid agreed budget amount'
     if (!startDate) errs.startDate = 'Start date is required'
@@ -198,6 +195,7 @@ function NewProjectForm() {
         name: name.trim(),
         clientId,
         serviceCategories: selectedCategories,
+        customServices: customServices.length > 0 ? customServices : undefined,
         description: description.trim(),
         budget: numBudget,
         actualCost: numCost,
@@ -344,6 +342,23 @@ function NewProjectForm() {
                     </button>
                   )
                 })}
+
+                {customServices.map((svc) => (
+                  <span
+                    key={svc}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-brand-600 text-white shadow-sm"
+                  >
+                    <span>{svc}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeCustomService(svc)}
+                      className="hover:text-brand-100 cursor-pointer"
+                      aria-label={`Remove ${svc}`}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </span>
+                ))}
 
                 <button
                   type="button"
@@ -660,20 +675,18 @@ function NewProjectForm() {
         </Card>
       </form>
 
-      {/* Add Service Category Modal */}
+      {/* Add Project-Only Service Modal */}
       <Modal
         isOpen={isAddServiceModalOpen}
-        onClose={() => {
-          if (!isSavingService) setIsAddServiceModalOpen(false)
-        }}
-        title="Add New Service Category"
-        description="Create a reusable digital marketing service category for this and future projects."
+        onClose={() => setIsAddServiceModalOpen(false)}
+        title="Add Service to This Project"
+        description="Type a custom service name for this project only (it will not be added to the global categories list)."
         size="sm"
       >
-        <form onSubmit={handleCreateServiceCategory} className="space-y-4">
+        <form onSubmit={handleAddCustomService} className="space-y-4">
           <Input
-            label="Service Category Name"
-            placeholder="e.g. Video Production, Influencer Marketing"
+            label="Service Name"
+            placeholder="e.g. Client Handle, Video Production"
             value={newServiceName}
             onChange={(e) => {
               setNewServiceName(e.target.value)
@@ -684,56 +697,18 @@ function NewProjectForm() {
             autoFocus
           />
 
-          <Textarea
-            label="Description (optional)"
-            placeholder="Brief scope notes for this service offering..."
-            value={newServiceDesc}
-            onChange={(e) => setNewServiceDesc(e.target.value)}
-            rows={2}
-          />
-
-          <div>
-            <label className="text-xs font-medium text-text-primary block mb-1.5">
-              Color Accent
-            </label>
-            <div className="flex items-center gap-2">
-              {['#3b82f6', '#8b5cf6', '#f59e0b', '#ef4444', '#22c55e', '#06b6d4', '#ec4899'].map(
-                (color) => (
-                  <button
-                    key={color}
-                    type="button"
-                    onClick={() => setNewServiceColor(color)}
-                    className={`h-6 w-6 rounded-full cursor-pointer transition-transform ${
-                      newServiceColor === color
-                        ? 'scale-110 ring-2 ring-brand-500 ring-offset-2'
-                        : 'opacity-75 hover:opacity-100'
-                    }`}
-                    style={{ backgroundColor: color }}
-                    aria-label={`Select color ${color}`}
-                  />
-                ),
-              )}
-            </div>
-          </div>
-
           <div className="pt-2 border-t border-border flex items-center justify-end gap-2">
             <Button
               type="button"
               variant="secondary"
               size="sm"
               onClick={() => setIsAddServiceModalOpen(false)}
-              disabled={isSavingService}
             >
               Cancel
             </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              isLoading={isSavingService}
-            >
+            <Button type="submit" variant="primary" size="sm">
               <Plus className="h-3.5 w-3.5" />
-              <span>Save Service</span>
+              <span>Add to Project</span>
             </Button>
           </div>
         </form>

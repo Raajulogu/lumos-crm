@@ -1,9 +1,11 @@
 'use client'
 
 // app/employee/hrms/attendance/page.tsx
-// HRMS Attendance Page — Daily Office Shift Punch In/Out and attendance log history.
+// HRMS Attendance Page — Daily work-hour attendance derived from direct task punch sessions.
 
-import { useState, useEffect, Suspense } from 'react'
+import { useState, useEffect, useMemo, Suspense } from 'react'
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { ContentWrapper } from '@/components/layout/ContentWrapper'
 import { PageHeader } from '@/components/layout/PageHeader'
 import {
@@ -16,9 +18,25 @@ import {
   TableSkeleton,
 } from '@/components/ui'
 import { api } from '@/lib/api'
-import type { AttendanceRecord } from '@/lib/types'
-import { Clock, LogIn, LogOut, Calendar } from 'lucide-react'
-import { formatDate, formatDateTime } from '@/lib/utils'
+import { useAuth } from '@/lib/auth-context'
+import { useTaskTimer } from '@/lib/task-timer-context'
+import type { TaskPunch } from '@/lib/types'
+import { Clock, ListTodo, Calendar, Play } from 'lucide-react'
+import {
+  formatDate,
+  formatDateTime,
+  formatMinutesAsHoursMinutes,
+  formatSecondsAsHoursMinutes,
+} from '@/lib/utils'
+
+interface DailyWorkSummary {
+  date: string
+  firstStart: string
+  lastEnd?: string
+  totalSeconds: number
+  sessions: number
+  tasks: string[]
+}
 
 export default function HrmsAttendancePage() {
   return (
@@ -29,94 +47,97 @@ export default function HrmsAttendancePage() {
 }
 
 function HrmsAttendanceContent() {
-  const [records, setRecords] = useState<AttendanceRecord[]>([])
-  const [isClockedIn, setIsClockedIn] = useState(false)
-  const [currentRecord, setCurrentRecord] = useState<AttendanceRecord | null>(null)
+  const router = useRouter()
+  const { currentUser } = useAuth()
+  const { activePunch } = useTaskTimer()
+
+  const [punches, setPunches] = useState<TaskPunch[]>([])
   const [loading, setLoading] = useState(true)
-  const [isPunching, setIsPunching] = useState(false)
 
   useEffect(() => {
     let mounted = true
-    const loadAttendance = () => {
-      Promise.allSettled([api.attendance.getStatus(), api.hrms.getAttendance()])
-        .then(([statusRes, histRes]) => {
-          if (!mounted) return
-          if (statusRes.status === 'fulfilled' && statusRes.value) {
-            setIsClockedIn(statusRes.value.isClockedIn)
-            setCurrentRecord(statusRes.value.currentRecord)
-          }
-          if (histRes.status === 'fulfilled') {
-            setRecords(histRes.value || [])
-          }
+    const loadWorkAttendance = () => {
+      if (!currentUser.id) {
+        setLoading(false)
+        return
+      }
+      api.employees
+        .getWorksheet(currentUser.id)
+        .then((ws) => {
+          if (mounted) setPunches(ws.punches || [])
         })
+        .catch(() => {})
         .finally(() => {
           if (mounted) setLoading(false)
         })
     }
 
-    loadAttendance()
-    window.addEventListener('crm_attendance_change', loadAttendance)
+    loadWorkAttendance()
+    window.addEventListener('crm_punch_started', loadWorkAttendance)
+    window.addEventListener('crm_punch_stopped', loadWorkAttendance)
     return () => {
       mounted = false
-      window.removeEventListener('crm_attendance_change', loadAttendance)
+      window.removeEventListener('crm_punch_started', loadWorkAttendance)
+      window.removeEventListener('crm_punch_stopped', loadWorkAttendance)
     }
-  }, [])
+  }, [currentUser.id])
 
-  async function handlePunch(type: 'in' | 'out') {
-    setIsPunching(true)
-    try {
-      const rec = await api.hrms.punchAttendance(type)
-      if (type === 'in') {
-        setIsClockedIn(true)
-        setCurrentRecord(rec)
-        setRecords((prev) => [rec, ...prev.filter((r) => r.id !== rec.id)])
+  const dailyRecords = useMemo<DailyWorkSummary[]>(() => {
+    const byDate = new Map<string, DailyWorkSummary>()
+    punches.forEach((p) => {
+      const startIso = p.startTime || p.createdAt
+      const d = new Date(startIso)
+      if (isNaN(d.getTime())) return
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate(),
+      ).padStart(2, '0')}`
+      const secs =
+        typeof p.durationSeconds === 'number' && p.durationSeconds >= 0
+          ? p.durationSeconds
+          : p.endTime
+          ? Math.max(0, Math.floor((new Date(p.endTime).getTime() - d.getTime()) / 1000))
+          : 0
+      const taskLabel = p.taskTitle || 'Task'
+      const existing = byDate.get(key)
+      if (!existing) {
+        byDate.set(key, {
+          date: key,
+          firstStart: startIso,
+          lastEnd: p.endTime,
+          totalSeconds: secs,
+          sessions: 1,
+          tasks: [taskLabel],
+        })
       } else {
-        setIsClockedIn(false)
-        setCurrentRecord(null)
-        setRecords((prev) => prev.map((r) => (r.id === rec.id ? rec : r)))
+        existing.totalSeconds += secs
+        existing.sessions += 1
+        if (startIso < existing.firstStart) existing.firstStart = startIso
+        if (p.endTime && (!existing.lastEnd || p.endTime > existing.lastEnd)) {
+          existing.lastEnd = p.endTime
+        }
+        if (!existing.tasks.includes(taskLabel)) existing.tasks.push(taskLabel)
       }
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('crm_attendance_change'))
-      }
-    } finally {
-      setIsPunching(false)
-    }
-  }
+    })
+    return Array.from(byDate.values()).sort((a, b) => b.date.localeCompare(a.date))
+  }, [punches])
 
-  const totalMinutes = records.reduce((sum, r) => sum + (r.durationMinutes || 0), 0)
-  const completedShifts = records.filter((r) => r.status === 'clocked_out').length
+  const totalWorkedMins = Math.round(
+    dailyRecords.reduce((sum, r) => sum + r.totalSeconds, 0) / 60,
+  )
 
   return (
     <ContentWrapper>
       <PageHeader
-        title="HRMS — Attendance"
-        description="Track your daily office shift clock-in/clock-out times and attendance history."
-        breadcrumbs={[
-          { label: 'HRMS' },
-          { label: 'Attendance' },
-        ]}
+        title="HRMS — Task Work Attendance"
+        description="Attendance is tracked automatically from your direct task work punches."
+        breadcrumbs={[{ label: 'HRMS' }, { label: 'Attendance' }]}
         action={
-          isClockedIn ? (
-            <Button
-              variant="danger"
-              size="sm"
-              isLoading={isPunching}
-              onClick={() => handlePunch('out')}
-            >
-              <LogOut className="h-4 w-4" />
-              <span>Punch Out (End Shift)</span>
+          <Link href="/employee/tasks">
+            <Button variant="primary" size="sm">
+              <Play className="h-3.5 w-3.5 fill-current" />
+              <span>Open My Tasks to Punch</span>
             </Button>
-          ) : (
-            <Button
-              variant="primary"
-              size="sm"
-              isLoading={isPunching}
-              onClick={() => handlePunch('in')}
-            >
-              <LogIn className="h-4 w-4" />
-              <span>Punch In (Start Shift)</span>
-            </Button>
-          )
+          </Link>
         }
       />
 
@@ -127,28 +148,28 @@ function HrmsAttendanceContent() {
         ) : (
           <>
             <Card padding="md">
-              <p className="text-xs text-text-muted">Current Shift Status</p>
+              <p className="text-xs text-text-muted">Active Work Status</p>
               <div className="mt-1.5 flex items-center gap-2">
-                <Badge variant={isClockedIn ? 'green' : 'gray'} dot>
-                  {isClockedIn ? 'Clocked In' : 'Off Duty'}
+                <Badge variant={activePunch ? 'green' : 'gray'} dot>
+                  {activePunch ? 'Punching Task' : 'Idle'}
                 </Badge>
-                {currentRecord?.clockInTime && (
-                  <span className="text-xs text-text-muted">
-                    Since {new Date(currentRecord.clockInTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                {activePunch && (
+                  <span className="text-xs text-text-muted truncate max-w-[160px]">
+                    {activePunch.taskTitle}
                   </span>
                 )}
               </div>
             </Card>
 
             <Card padding="md">
-              <p className="text-xs text-text-muted">Completed Shifts</p>
-              <p className="text-2xl font-bold text-text-primary mt-1">{completedShifts}</p>
+              <p className="text-xs text-text-muted">Active Work Days</p>
+              <p className="text-2xl font-bold text-text-primary mt-1">{dailyRecords.length}</p>
             </Card>
 
             <Card padding="md">
-              <p className="text-xs text-text-muted">Total Logged Hours</p>
+              <p className="text-xs text-text-muted">Total Logged Work Time</p>
               <p className="text-2xl font-bold text-brand-700 mt-1 font-mono">
-                {Math.floor(totalMinutes / 60)}h {totalMinutes % 60}m
+                {formatMinutesAsHoursMinutes(totalWorkedMins)}
               </p>
             </Card>
           </>
@@ -158,40 +179,47 @@ function HrmsAttendanceContent() {
       {/* History */}
       {loading ? (
         <TableSkeleton rows={5} cols={4} />
-      ) : records.length === 0 ? (
+      ) : dailyRecords.length === 0 ? (
         <Card padding="lg">
           <EmptyState
-            icon={<Clock className="h-10 w-10 text-slate-300 mx-auto" />}
-            title="No Attendance Records Yet"
-            description="Click Punch In to start recording your daily office shift attendance."
+            icon={<ListTodo className="h-10 w-10 text-slate-300 mx-auto" />}
+            title="No Task Punches Recorded Yet"
+            description="Start a work timer directly on any assigned task to record your attendance and work hours."
+            action={{
+              label: 'Go to My Tasks',
+              onClick: () => router.push('/employee/tasks'),
+            }}
           />
         </Card>
       ) : (
         <>
           {/* Mobile Cards */}
           <div className="grid grid-cols-1 gap-3 md:hidden">
-            {records.map((rec) => (
-              <Card key={rec.id} padding="md" className="text-xs space-y-2">
+            {dailyRecords.map((rec) => (
+              <Card key={rec.date} padding="md" className="text-xs space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-sm text-text-primary flex items-center gap-1.5">
                     <Calendar className="h-3.5 w-3.5 text-text-muted" />
-                    {formatDate(rec.date || rec.clockInTime)}
+                    {formatDate(rec.date)}
                   </span>
-                  <Badge variant={rec.status === 'clocked_in' ? 'green' : 'blue'} size="sm">
-                    {rec.status === 'clocked_in' ? 'Active' : 'Completed'}
+                  <Badge variant="blue" size="sm">
+                    {formatSecondsAsHoursMinutes(rec.totalSeconds)}
                   </Badge>
                 </div>
+                <p className="text-[11px] text-text-secondary">
+                  Tasks ({rec.sessions} punches): {rec.tasks.join(', ')}
+                </p>
                 <div className="grid grid-cols-2 gap-2 pt-1 text-text-secondary">
                   <div>
-                    <span className="text-text-muted block">Clock In</span>
+                    <span className="text-text-muted block">First Punch</span>
                     <span className="font-medium text-text-primary">
-                      {formatDateTime(rec.clockInTime)}
+                      {formatDateTime(rec.firstStart)}
                     </span>
                   </div>
                   <div>
-                    <span className="text-text-muted block">Clock Out</span>
+                    <span className="text-text-muted block">Last Stop</span>
                     <span className="font-medium text-text-primary">
-                      {rec.clockOutTime ? formatDateTime(rec.clockOutTime) : 'Still active'}
+                      {rec.lastEnd ? formatDateTime(rec.lastEnd) : 'Active'}
                     </span>
                   </div>
                 </div>
@@ -205,29 +233,30 @@ function HrmsAttendanceContent() {
               <thead className="bg-surface border-b border-border text-text-primary font-semibold">
                 <tr>
                   <th className="py-3 px-4">Date</th>
-                  <th className="py-3 px-4">Clock In Time</th>
-                  <th className="py-3 px-4">Clock Out Time</th>
-                  <th className="py-3 px-4">Duration</th>
-                  <th className="py-3 px-4 text-right">Status</th>
+                  <th className="py-3 px-4">First Task Punch</th>
+                  <th className="py-3 px-4">Last Task Stop</th>
+                  <th className="py-3 px-4">Tasks Worked</th>
+                  <th className="py-3 px-4 text-right">Total Hours Worked</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border bg-white">
-                {records.map((rec) => (
-                  <tr key={rec.id} className="hover:bg-surface/50">
+                {dailyRecords.map((rec) => (
+                  <tr key={rec.date} className="hover:bg-surface/50">
                     <td className="py-3.5 px-4 font-semibold text-text-primary">
-                      {formatDate(rec.date || rec.clockInTime)}
+                      {formatDate(rec.date)}
                     </td>
-                    <td className="py-3.5 px-4">{formatDateTime(rec.clockInTime)}</td>
+                    <td className="py-3.5 px-4">{formatDateTime(rec.firstStart)}</td>
                     <td className="py-3.5 px-4">
-                      {rec.clockOutTime ? formatDateTime(rec.clockOutTime) : '—'}
+                      {rec.lastEnd ? formatDateTime(rec.lastEnd) : 'Active'}
                     </td>
-                    <td className="py-3.5 px-4 font-mono">
-                      {rec.durationMinutes ? `${Math.floor(rec.durationMinutes / 60)}h ${rec.durationMinutes % 60}m` : '—'}
+                    <td className="py-3.5 px-4 max-w-xs truncate">
+                      {rec.tasks.join(', ')} ({rec.sessions} punches)
                     </td>
-                    <td className="py-3.5 px-4 text-right">
-                      <Badge variant={rec.status === 'clocked_in' ? 'green' : 'blue'} size="sm">
-                        {rec.status === 'clocked_in' ? 'Clocked In' : 'Completed'}
-                      </Badge>
+                    <td className="py-3.5 px-4 text-right font-mono font-bold text-brand-700">
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="h-3.5 w-3.5" />
+                        {formatSecondsAsHoursMinutes(rec.totalSeconds)}
+                      </span>
                     </td>
                   </tr>
                 ))}

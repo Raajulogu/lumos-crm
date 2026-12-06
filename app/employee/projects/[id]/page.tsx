@@ -48,6 +48,8 @@ import {
 import {
   formatDate,
   formatDateTime,
+  formatMinutesAsHoursMinutes,
+  formatSecondsAsHoursMinutes,
   getStatusLabel,
   getStatusColor,
   getPriorityColor,
@@ -517,7 +519,7 @@ function EmployeeProjectDetailContent() {
 
                         <span>•</span>
                         <span className="font-mono text-brand-700 font-medium">
-                          {task.totalLoggedMinutes || 0}m logged
+                          {formatMinutesAsHoursMinutes(task.totalLoggedMinutes || 0)} logged
                         </span>
                       </div>
 
@@ -601,6 +603,15 @@ function EmployeeProjectDetailContent() {
                     </span>
                   )
                 })}
+              {Array.isArray(project.customServices) &&
+                project.customServices.map((svc) => (
+                  <span
+                    key={`custom-${svc}`}
+                    className="px-3 py-1 rounded-lg bg-brand-50 border border-brand-200 text-xs font-medium text-brand-700"
+                  >
+                    {svc}
+                  </span>
+                ))}
             </div>
           </div>
         </Card>
@@ -816,7 +827,7 @@ function EmployeeProjectDetailContent() {
               <div>
                 <p className="text-text-muted">Total Recorded Time:</p>
                 <p className="font-bold text-base text-brand-700 mt-0.5 font-mono">
-                  {selectedTaskForPunches.totalLoggedMinutes || 0} minutes
+                  {formatMinutesAsHoursMinutes(selectedTaskForPunches.totalLoggedMinutes || 0)}
                 </p>
               </div>
               <div>
@@ -839,7 +850,6 @@ function EmployeeProjectDetailContent() {
           ) : (
             <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
               {taskPunchesList.map((punch, idx) => {
-                const durationMins = Math.round((punch.durationSeconds || 0) / 60)
                 return (
                   <div key={punch.id || idx} className="p-3 rounded-xl border border-border bg-white text-xs space-y-1.5 hover:border-slate-300 transition-colors">
                     <div className="flex items-center justify-between">
@@ -851,7 +861,7 @@ function EmployeeProjectDetailContent() {
                         )}
                       </div>
                       <span className="font-mono font-bold text-brand-700 bg-brand-50 px-2 py-0.5 rounded border border-brand-200">
-                        {durationMins > 0 ? `${durationMins} mins` : `${punch.durationSeconds || 0}s`}
+                        {formatSecondsAsHoursMinutes(punch.durationSeconds || 0)}
                       </span>
                     </div>
 
