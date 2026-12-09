@@ -161,6 +161,7 @@ function EmployeeProjectDetailContent() {
   const myTasks = useMemo(() => {
     return projectTasks.filter((t) => {
       if (currentUser.role === 'admin') return true
+      if (!currentEmpId) return false
       const ids =
         Array.isArray(t.assigneeIds) && t.assigneeIds.length > 0
           ? t.assigneeIds

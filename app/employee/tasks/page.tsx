@@ -230,6 +230,10 @@ function EmployeeTasksContent() {
       setNewDueDate('')
       setNewEstHours('')
       closeAddModal()
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Failed to create task on server. Please try again.',
+      )
     } finally {
       setIsCreating(false)
     }

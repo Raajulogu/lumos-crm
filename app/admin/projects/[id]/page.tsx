@@ -57,6 +57,7 @@ import {
   Calendar,
   Power,
   X,
+  AlertCircle,
 } from 'lucide-react'
 import {
   formatDate,
@@ -148,6 +149,9 @@ function AdminProjectDetailContent() {
   const [taskDueDate, setTaskDueDate] = useState('')
   const [taskEstHours, setTaskEstHours] = useState('')
   const [isSavingTask, setIsSavingTask] = useState(false)
+  const [taskFormError, setTaskFormError] = useState('')
+  const [taskActionError, setTaskActionError] = useState<string | null>(null)
+  const [taskActionWarning, setTaskActionWarning] = useState<string | null>(null)
 
   // View Full Task Details Modal + Inline Punch Timelist
   const [viewingTask, setViewingTask] = useState<ProjectTask | null>(null)
@@ -498,6 +502,16 @@ function AdminProjectDetailContent() {
     } catch {}
   }
 
+  function checkMultiAssigneePersistence(requestedIds: string[], savedIds?: string[]) {
+    if (requestedIds.length > 1 && (!savedIds || savedIds.length < requestedIds.length)) {
+      setTaskActionWarning(
+        'Only the primary assignee was persisted by the backend server. Additional assignees require backend multi-assignee support.',
+      )
+    } else {
+      setTaskActionWarning(null)
+    }
+  }
+
   function openCreateTaskModal() {
     setEditingTask(null)
     setTaskTitle('')
@@ -507,6 +521,7 @@ function AdminProjectDetailContent() {
     setTaskStatus('todo')
     setTaskDueDate('')
     setTaskEstHours('')
+    setTaskFormError('')
     setIsTaskModalOpen(true)
   }
 
@@ -525,6 +540,7 @@ function AdminProjectDetailContent() {
     setTaskStatus(task.status || 'todo')
     setTaskDueDate(task.dueDate ? new Date(task.dueDate).toISOString().split('T')[0] : '')
     setTaskEstHours(task.estimatedHours ? String(task.estimatedHours) : '')
+    setTaskFormError('')
     setIsTaskModalOpen(true)
   }
 
@@ -533,6 +549,9 @@ function AdminProjectDetailContent() {
     e.preventDefault()
     if (!taskTitle.trim()) return
     setIsSavingTask(true)
+    setTaskFormError('')
+    setTaskActionError(null)
+    setTaskActionWarning(null)
 
     const assignedStaffObjs = employees
       .filter((emp) => taskAssigneeIds.includes(emp.id))
@@ -557,19 +576,9 @@ function AdminProjectDetailContent() {
           estimatedHours: taskEstHours ? Number(taskEstHours) : undefined,
         })
         setProjectTasks((prev) =>
-          prev.map((t) =>
-            t.id === editingTask.id
-              ? {
-                  ...t,
-                  ...updated,
-                  assigneeIds: taskAssigneeIds,
-                  assignees: assignedStaffObjs,
-                  assignedToId: taskAssigneeIds[0] || null,
-                  assignedTo: assignedStaffObjs[0] || null,
-                }
-              : t,
-          ),
+          prev.map((t) => (t.id === editingTask.id ? { ...t, ...updated } : t)),
         )
+        checkMultiAssigneePersistence(taskAssigneeIds, updated.assigneeIds)
       } else {
         const created = await api.tasks.create(projectId, {
           title: taskTitle.trim(),
@@ -587,16 +596,17 @@ function AdminProjectDetailContent() {
         const taskWithEmp: ProjectTask = {
           ...created,
           startDate: created.startDate || created.createdAt || new Date().toISOString(),
-          assigneeIds: taskAssigneeIds,
-          assignees: assignedStaffObjs,
-          assignedToId: taskAssigneeIds[0] || null,
-          assignedTo: assignedStaffObjs[0] || null,
         }
         setProjectTasks((prev) => [taskWithEmp, ...prev])
+        checkMultiAssigneePersistence(taskAssigneeIds, created.assigneeIds)
       }
 
       setIsTaskModalOpen(false)
       setEditingTask(null)
+    } catch (err) {
+      setTaskFormError(
+        err instanceof Error ? err.message : 'Failed to save task on server. Please try again.',
+      )
     } finally {
       setIsSavingTask(false)
     }
@@ -604,6 +614,9 @@ function AdminProjectDetailContent() {
 
   // Tasks: Inline Multiple Staff Reassign
   async function handleReassignMultiple(taskId: string, empIds: string[]) {
+    setTaskActionError(null)
+    setTaskActionWarning(null)
+    const prevTasks = projectTasks
     const staffObjs = employees
       .filter((e) => empIds.includes(e.id))
       .map((e) => ({
@@ -628,13 +641,26 @@ function AdminProjectDetailContent() {
     )
 
     try {
-      await api.tasks.assignMultiple(taskId, projectId, empIds, staffObjs)
-    } catch {}
+      const saved = await api.tasks.assignMultiple(taskId, projectId, empIds, staffObjs)
+      setProjectTasks((prev) =>
+        prev.map((t) => (t.id === taskId ? { ...t, ...saved } : t)),
+      )
+      checkMultiAssigneePersistence(empIds, saved.assigneeIds)
+    } catch (err) {
+      setProjectTasks(prevTasks)
+      setTaskActionError(
+        err instanceof Error ? err.message : 'Failed to assign staff on server.',
+      )
+    }
   }
 
   // Tasks: Bulk Assign (Multiple Employees)
   async function handleBulkAssign() {
     if (selectedTaskIds.length === 0) return
+    setTaskActionError(null)
+    setTaskActionWarning(null)
+    const prevTasks = projectTasks
+    const prevSelected = [...selectedTaskIds]
     const staffObjs = employees
       .filter((e) => bulkAssigneeIds.includes(e.id))
       .map((e) => ({
@@ -662,7 +688,19 @@ function AdminProjectDetailContent() {
 
     try {
       await api.tasks.bulkAssignMultiple(targetTaskIds, projectId, bulkAssigneeIds, staffObjs)
-    } catch {}
+      const refreshed = await api.tasks.listByProject(projectId).catch(() => null)
+      if (refreshed) {
+        setProjectTasks(refreshed)
+        const sample = refreshed.find((t) => targetTaskIds.includes(t.id))
+        if (sample) checkMultiAssigneePersistence(bulkAssigneeIds, sample.assigneeIds)
+      }
+    } catch (err) {
+      setProjectTasks(prevTasks)
+      setSelectedTaskIds(prevSelected)
+      setTaskActionError(
+        err instanceof Error ? err.message : 'Failed to bulk-assign tasks on server.',
+      )
+    }
   }
 
   // Tasks: Toggle Select All
@@ -676,11 +714,20 @@ function AdminProjectDetailContent() {
 
   // Tasks: Delete
   async function handleDeleteTask(taskId: string) {
+    setTaskActionError(null)
+    const prevTasks = projectTasks
+    const prevSelected = [...selectedTaskIds]
     setProjectTasks((prev) => prev.filter((t) => t.id !== taskId))
     setSelectedTaskIds((prev) => prev.filter((id) => id !== taskId))
     try {
       await api.tasks.delete(taskId, projectId)
-    } catch {}
+    } catch (err) {
+      setProjectTasks(prevTasks)
+      setSelectedTaskIds(prevSelected)
+      setTaskActionError(
+        err instanceof Error ? err.message : 'Failed to delete task on server.',
+      )
+    }
   }
 
   // Tasks: View Details + Punch Timelist
@@ -1186,6 +1233,40 @@ function AdminProjectDetailContent() {
                 </Button>
               </div>
             </div>
+
+            {taskActionError && (
+              <div className="mb-4 p-3 rounded-xl bg-danger-light border border-danger/30 text-danger-dark flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 flex-shrink-0" />
+                  <span>{taskActionError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTaskActionError(null)}
+                  className="text-danger-dark hover:opacity-75 cursor-pointer"
+                  aria-label="Dismiss error"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {taskActionWarning && (
+              <div className="mb-4 p-3 rounded-xl bg-warning-light border border-warning/40 text-warning-dark flex items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 flex-shrink-0" />
+                  <span>{taskActionWarning}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTaskActionWarning(null)}
+                  className="text-warning-dark hover:opacity-75 cursor-pointer"
+                  aria-label="Dismiss warning"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* Metric Highlights */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
@@ -1932,6 +2013,13 @@ function AdminProjectDetailContent() {
         }
       >
         <form onSubmit={handleSaveTask} className="space-y-4">
+          {taskFormError && (
+            <div className="p-3 rounded-xl bg-danger-light border border-danger/30 text-danger-dark flex items-center gap-2 text-xs">
+              <AlertCircle className="h-4 w-4 flex-shrink-0" />
+              <span>{taskFormError}</span>
+            </div>
+          )}
+
           <Input
             label="Task Title / Deliverable"
             placeholder="e.g. Conduct SEO Audit, Design Homepage Mockup, Write Ad Copy"

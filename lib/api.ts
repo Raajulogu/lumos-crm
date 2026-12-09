@@ -204,6 +204,11 @@ function normalizeEntity<T>(entity: T): T {
     if (!e.primaryEmployee) e.primaryEmployee = normalizeEntity(e.primaryEmployeeId)
     e.primaryEmployeeId = eid ? String(eid) : ''
   }
+  if (e.assignedToId && typeof e.assignedToId === 'object') {
+    const aid = e.assignedToId.id || e.assignedToId._id
+    if (!e.assignedTo) e.assignedTo = normalizeEntity(e.assignedToId)
+    e.assignedToId = aid ? String(aid) : null
+  }
   if (e.projectId && typeof e.projectId === 'object') {
     const pid = e.projectId.id || e.projectId._id
     if (!e.project) e.project = normalizeEntity(e.projectId)
@@ -218,77 +223,73 @@ function normalizeTask(raw: any): ProjectTask {
   const assigneeIdsSet = new Set<string>()
   const assigneesMap = new Map<string, TaskAssigneeSummary>()
 
-  if (Array.isArray(t.assignees)) {
-    for (const item of t.assignees) {
-      if (item && typeof item === 'object') {
-        const id = String(item.id || item._id || '')
-        if (id) {
-          assigneeIdsSet.add(id)
-          assigneesMap.set(id, {
-            id,
-            fullName: item.fullName || 'Staff',
-            email: item.email,
-            designation: item.designation,
-          })
-        }
-      }
+  const addAssignee = (item: unknown) => {
+    if (!item) return
+    if (typeof item === 'string') {
+      assigneeIdsSet.add(item)
+      return
     }
-  }
-
-  if (Array.isArray(t.assigneeIds)) {
-    for (const item of t.assigneeIds) {
-      if (item && typeof item === 'object') {
-        const id = String(item.id || item._id || '')
-        if (id) {
-          assigneeIdsSet.add(id)
-          if (!assigneesMap.has(id)) {
-            assigneesMap.set(id, {
-              id,
-              fullName: item.fullName || 'Staff',
-              email: item.email,
-              designation: item.designation,
-            })
-          }
-        }
-      } else if (typeof item === 'string' && item) {
-        assigneeIdsSet.add(item)
-      }
-    }
-  }
-
-  if (t.assignedTo && typeof t.assignedTo === 'object') {
-    const id = String(t.assignedTo.id || t.assignedTo._id || t.assignedToId || '')
-    if (id) {
+    if (typeof item === 'object') {
+      const obj = item as { id?: string; _id?: string; fullName?: string; email?: string; designation?: string }
+      const id = String(obj.id || obj._id || '')
+      if (!id) return
       assigneeIdsSet.add(id)
-      if (!assigneesMap.has(id)) {
+      if (!assigneesMap.has(id) || (obj.fullName && assigneesMap.get(id)?.fullName === 'Staff')) {
         assigneesMap.set(id, {
           id,
-          fullName: t.assignedTo.fullName || 'Staff',
-          email: t.assignedTo.email,
-          designation: t.assignedTo.designation,
+          fullName: obj.fullName || 'Staff',
+          email: obj.email,
+          designation: obj.designation,
         })
       }
     }
+  }
+
+  if (Array.isArray(t.assignees)) {
+    t.assignees.forEach(addAssignee)
+  }
+
+  const backendAssigneeArrayCount = Array.isArray(t.assigneeIds) ? t.assigneeIds.length : 0
+  if (Array.isArray(t.assigneeIds)) {
+    t.assigneeIds.forEach(addAssignee)
+  }
+
+  if (t.assignedTo && typeof t.assignedTo === 'object') {
+    addAssignee(t.assignedTo)
+  } else if (typeof t.assignedTo === 'string' && t.assignedTo) {
+    addAssignee(t.assignedTo)
+  }
+
+  if (t.assignedToId && typeof t.assignedToId === 'object') {
+    addAssignee(t.assignedToId)
   } else if (typeof t.assignedToId === 'string' && t.assignedToId) {
-    assigneeIdsSet.add(t.assignedToId)
+    addAssignee(t.assignedToId)
   }
 
   const initialAssigneeCount = assigneeIdsSet.size
+  const primaryBackendId = Array.from(assigneeIdsSet)[0] || null
 
-  // Merge local task extensions (multi-assignees, startDate, auto-close) if present
+  // Merge local task extensions only when backend did not supply multi-assignees
   if (typeof window !== 'undefined' && t.id) {
     try {
       const metaRaw = localStorage.getItem(`crm_task_meta_${t.id}`)
       if (metaRaw) {
         const meta = JSON.parse(metaRaw)
         if (!t.startDate && meta.startDate) t.startDate = meta.startDate
-        if (Array.isArray(meta.assigneeIds) && initialAssigneeCount <= 1) {
+        if (
+          backendAssigneeArrayCount === 0 &&
+          Array.isArray(meta.assigneeIds) &&
+          initialAssigneeCount <= 1 &&
+          (!primaryBackendId || meta.assigneeIds.includes(primaryBackendId))
+        ) {
           meta.assigneeIds.forEach((id: string) => assigneeIdsSet.add(id))
-        }
-        if (Array.isArray(meta.assignees)) {
-          meta.assignees.forEach((a: TaskAssigneeSummary) => {
-            if (a?.id && !assigneesMap.has(a.id)) assigneesMap.set(a.id, a)
-          })
+          if (Array.isArray(meta.assignees)) {
+            meta.assignees.forEach((a: TaskAssigneeSummary) => {
+              if (a?.id && assigneeIdsSet.has(a.id) && !assigneesMap.has(a.id)) {
+                assigneesMap.set(a.id, a)
+              }
+            })
+          }
         }
         if (meta.autoCloseUpdateText) t.autoCloseUpdateText = meta.autoCloseUpdateText
         if (meta.autoClosedAt) t.autoClosedAt = meta.autoClosedAt
@@ -1389,6 +1390,19 @@ export const api = {
         })
       } catch {}
 
+      // Also include /tasks/my-assigned if requesting the currently logged-in employee
+      if (typeof window !== 'undefined') {
+        try {
+          const active = JSON.parse(localStorage.getItem('crm_active_user') || '{}')
+          if (active?.id && active.id === employeeId) {
+            const myAssigned = await api.tasks.listMyAssigned().catch(() => [] as ProjectTask[])
+            myAssigned.forEach((t) => {
+              if (t.id) taskMap.set(t.id, t)
+            })
+          }
+        } catch {}
+      }
+
       // Also scan project task lists
       if (projectsList.length > 0) {
         const taskResults = await Promise.allSettled(
@@ -1740,66 +1754,62 @@ export const api = {
   tasks: {
     async listByProject(projectId: string, q?: string): Promise<ProjectTask[]> {
       let rawList: ProjectTask[] = []
+      let serverSucceeded = false
       const query = q?.trim() ? `&q=${encodeURIComponent(q.trim())}` : ''
-      try {
-        const firstRes = await apiRequest<any>(
-          `/tasks?projectId=${encodeURIComponent(projectId)}&limit=500${query}`,
-        )
-        rawList = extractList<ProjectTask>(firstRes.data, 'tasks')
+
+      const fetchPaginated = async (buildUrl: (page?: number) => string) => {
+        const firstRes = await apiRequest<unknown>(buildUrl())
+        const items = extractList<ProjectTask>(firstRes.data, 'tasks')
         const totalPages = firstRes.meta?.totalPages || 1
         if (totalPages > 1) {
           const rest = await Promise.allSettled(
             Array.from({ length: Math.min(totalPages - 1, 10) }, (_, idx) =>
-              apiRequest<any>(
-                `/tasks?projectId=${encodeURIComponent(projectId)}&limit=500&page=${idx + 2}${query}`,
-              ),
+              apiRequest<unknown>(buildUrl(idx + 2)),
             ),
           )
           rest.forEach((r) => {
             if (r.status === 'fulfilled') {
-              rawList.push(...extractList<ProjectTask>(r.value.data, 'tasks'))
+              items.push(...extractList<ProjectTask>(r.value.data, 'tasks'))
             }
           })
         }
-      } catch {
-        try {
-          const firstRes = await apiRequest<any>(`/projects/${projectId}/tasks?limit=500`)
-          rawList = extractList<ProjectTask>(firstRes.data, 'tasks')
-          const totalPages = firstRes.meta?.totalPages || 1
-          if (totalPages > 1) {
-            const rest = await Promise.allSettled(
-              Array.from({ length: Math.min(totalPages - 1, 10) }, (_, idx) =>
-                apiRequest<any>(`/projects/${projectId}/tasks?limit=500&page=${idx + 2}`),
-              ),
-            )
-            rest.forEach((r) => {
-              if (r.status === 'fulfilled') {
-                rawList.push(...extractList<ProjectTask>(r.value.data, 'tasks'))
-              }
-            })
-          }
-        } catch {}
+        return items
       }
 
-      let localList: ProjectTask[] = []
-      if (typeof window !== 'undefined') {
-        const stored = localStorage.getItem(`crm_tasks_${projectId}`)
-        if (stored) {
+      // Canonical route: /projects/:id/tasks (avoids unnecessary 404s on /tasks?projectId=...)
+      try {
+        rawList = await fetchPaginated((page) =>
+          `/projects/${projectId}/tasks?limit=500${page ? `&page=${page}` : ''}${query}`,
+        )
+        serverSucceeded = true
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
           try {
-            localList = JSON.parse(stored)
+            rawList = await fetchPaginated((page) =>
+              `/tasks?projectId=${encodeURIComponent(projectId)}&limit=500${page ? `&page=${page}` : ''}${query}`,
+            )
+            serverSucceeded = true
           } catch {}
         }
       }
 
-      const mergedMap = new Map<string, ProjectTask>()
-      localList.map(normalizeTask).forEach((t) => {
-        if (t.id) mergedMap.set(t.id, t)
-      })
-      rawList.map(normalizeTask).forEach((t) => {
-        if (t.id) mergedMap.set(t.id, t)
-      })
+      let normalized: ProjectTask[] = []
+      if (serverSucceeded) {
+        normalized = rawList.map(normalizeTask)
+        if (typeof window !== 'undefined' && !q?.trim()) {
+          try {
+            localStorage.setItem(`crm_tasks_${projectId}`, JSON.stringify(normalized))
+          } catch {}
+        }
+      } else if (typeof window !== 'undefined') {
+        try {
+          const stored = localStorage.getItem(`crm_tasks_${projectId}`)
+          if (stored) {
+            normalized = (JSON.parse(stored) as ProjectTask[]).map(normalizeTask)
+          }
+        } catch {}
+      }
 
-      const normalized = Array.from(mergedMap.values())
       if (q?.trim()) {
         const term = q.trim().toLowerCase()
         return normalized.filter(
@@ -1885,34 +1895,35 @@ export const api = {
       } catch {}
 
       // 2. Cross-check assigned projects for multi-assigned tasks (in case /tasks/my-assigned misses multi-assignees or caps results)
-      try {
-        const projRes = await api.projects.list({ limit: 200 })
-        const projs = projRes?.projects || []
-        if (projs.length > 0) {
-          const projTaskResults = await Promise.allSettled(
-            projs.map((p) => this.listByProject(p.id)),
-          )
-          projTaskResults.forEach((res) => {
-            if (res.status === 'fulfilled') {
-              res.value.forEach((t) => {
-                if (!t.id) return
-                const matchesUser =
-                  !activeUserId ||
-                  t.assignedToId === activeUserId ||
-                  t.assignedTo?.id === activeUserId ||
-                  (Array.isArray(t.assigneeIds) && t.assigneeIds.includes(activeUserId)) ||
-                  (Array.isArray(t.assignees) && t.assignees.some((a) => a.id === activeUserId))
-                if (matchesUser && !taskMap.has(t.id)) {
-                  taskMap.set(t.id, t)
-                }
-              })
-            }
-          })
-        }
-      } catch {}
+      if (activeUserId) {
+        try {
+          const projRes = await api.projects.list({ limit: 200 })
+          const projs = projRes?.projects || []
+          if (projs.length > 0) {
+            const projTaskResults = await Promise.allSettled(
+              projs.map((p) => this.listByProject(p.id)),
+            )
+            projTaskResults.forEach((res) => {
+              if (res.status === 'fulfilled') {
+                res.value.forEach((t) => {
+                  if (!t.id) return
+                  const matchesUser =
+                    t.assignedToId === activeUserId ||
+                    t.assignedTo?.id === activeUserId ||
+                    (Array.isArray(t.assigneeIds) && t.assigneeIds.includes(activeUserId)) ||
+                    (Array.isArray(t.assignees) && t.assignees.some((a) => a.id === activeUserId))
+                  if (matchesUser && !taskMap.has(t.id)) {
+                    taskMap.set(t.id, t)
+                  }
+                })
+              }
+            })
+          }
+        } catch {}
+      }
 
-      // 3. Merge any locally stored offline tasks for the active employee
-      if (typeof window !== 'undefined') {
+      // 3. Merge any locally stored cached tasks only if backend returned none
+      if (typeof window !== 'undefined' && activeUserId && taskMap.size === 0) {
         try {
           for (let i = 0; i < localStorage.length; i++) {
             const k = localStorage.key(i)
@@ -1921,7 +1932,6 @@ export const api = {
               val.map(normalizeTask).forEach((t) => {
                 if (!t.id || taskMap.has(t.id)) return
                 const matchesUser =
-                  !activeUserId ||
                   t.assignedToId === activeUserId ||
                   t.assignedTo?.id === activeUserId ||
                   (Array.isArray(t.assigneeIds) && t.assigneeIds.includes(activeUserId)) ||
@@ -1982,56 +1992,32 @@ export const api = {
         createdTask = extractEntity<ProjectTask>(res.data, 'task')
       } catch (err) {
         if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-          try {
-            const res = await apiRequest<ProjectTask>('/tasks', {
-              method: 'POST',
-              body: JSON.stringify(requestPayload),
-            })
-            createdTask = extractEntity<ProjectTask>(res.data, 'task')
-          } catch {}
+          const res = await apiRequest<ProjectTask>('/tasks', {
+            method: 'POST',
+            body: JSON.stringify(requestPayload),
+          })
+          createdTask = extractEntity<ProjectTask>(res.data, 'task')
+        } else {
+          throw err
         }
       }
 
-      if (!createdTask) {
-        createdTask = {
-          id: `task-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-          projectId,
-          title: payload.title,
-          description: payload.description || '',
-          startDate,
-          assignedToId: primaryId,
-          assigneeIds,
-          assignees: payload.assignees || [],
-          status: payload.status || 'todo',
-          priority: payload.priority || 'medium',
-          dueDate: payload.dueDate,
-          estimatedHours: payload.estimatedHours,
-          totalLoggedMinutes: 0,
-          totalPunchesCount: 0,
-          createdAt: startDate,
-          updatedAt: startDate,
-        }
+      if (!createdTask || !createdTask.id) {
+        throw new ApiError('Server did not return a valid created task.', 500, 'INVALID_RESPONSE')
       }
 
       const normalized = normalizeTask({
         ...createdTask,
         startDate: createdTask.startDate || startDate,
-        assigneeIds: createdTask.assigneeIds?.length ? createdTask.assigneeIds : assigneeIds,
-        assignees: payload.assignees?.length ? payload.assignees : createdTask.assignees,
-        assignedToId: createdTask.assignedToId ?? primaryId,
-      })
-
-      saveTaskMeta(normalized.id, {
-        startDate: normalized.startDate,
-        assigneeIds: normalized.assigneeIds,
-        assignees: normalized.assignees,
       })
 
       if (typeof window !== 'undefined') {
-        const key = `crm_tasks_${projectId}`
-        const current: ProjectTask[] = JSON.parse(localStorage.getItem(key) || '[]')
-        const updated = [normalized, ...current.filter((t) => t.id !== normalized.id)]
-        localStorage.setItem(key, JSON.stringify(updated))
+        try {
+          const key = `crm_tasks_${projectId}`
+          const current: ProjectTask[] = JSON.parse(localStorage.getItem(key) || '[]')
+          const updated = [normalized, ...current.filter((t) => t.id !== normalized.id)]
+          localStorage.setItem(key, JSON.stringify(updated))
+        } catch {}
       }
       return normalized
     },
@@ -2055,44 +2041,51 @@ export const api = {
           body: JSON.stringify(requestBody),
         })
         updatedTask = extractEntity<ProjectTask>(res.data, 'task')
-      } catch {}
-
-      if (payload.assigneeIds || payload.assignees) {
-        saveTaskMeta(taskId, {
-          ...(payload.assigneeIds ? { assigneeIds: payload.assigneeIds } : {}),
-          ...(payload.assignees ? { assignees: payload.assignees } : {}),
-        })
-      }
-
-      if (typeof window !== 'undefined') {
-        const key = `crm_tasks_${projectId}`
-        const current: ProjectTask[] = JSON.parse(localStorage.getItem(key) || '[]')
-        const idx = current.findIndex((t) => t.id === taskId)
-        if (idx !== -1) {
-          current[idx] = normalizeTask({
-            ...current[idx],
-            ...requestBody,
-            ...(updatedTask || {}),
-            assigneeIds: payload.assigneeIds ?? current[idx].assigneeIds,
-            assignees: payload.assignees ?? current[idx].assignees,
-            updatedAt: new Date().toISOString(),
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+          const res = await apiRequest<ProjectTask>(`/tasks/${taskId}`, {
+            method: 'PATCH',
+            body: JSON.stringify(requestBody),
           })
-          localStorage.setItem(key, JSON.stringify(current))
-          return current[idx]
+          updatedTask = extractEntity<ProjectTask>(res.data, 'task')
+        } else {
+          throw err
         }
       }
 
-      return normalizeTask(updatedTask || ({ id: taskId, projectId, ...requestBody } as any))
+      const normalized = normalizeTask(
+        updatedTask && typeof updatedTask === 'object'
+          ? {
+              ...updatedTask,
+              id: updatedTask.id || taskId,
+              projectId: updatedTask.projectId || projectId,
+            }
+          : { id: taskId, projectId, ...requestBody },
+      )
+
+      if (typeof window !== 'undefined') {
+        try {
+          const key = `crm_tasks_${projectId}`
+          const current: ProjectTask[] = JSON.parse(localStorage.getItem(key) || '[]')
+          const idx = current.findIndex((t) => t.id === taskId)
+          if (idx !== -1) {
+            current[idx] = normalized
+            localStorage.setItem(key, JSON.stringify(current))
+          }
+        } catch {}
+      }
+
+      return normalized
     },
 
     async delete(taskId: string, projectId: string): Promise<{ success: boolean }> {
-      try {
-        await apiRequest(`/tasks/${taskId}`, { method: 'DELETE' })
-      } catch {}
+      await apiRequest(`/tasks/${taskId}`, { method: 'DELETE' })
       if (typeof window !== 'undefined') {
-        const key = `crm_tasks_${projectId}`
-        const current: ProjectTask[] = JSON.parse(localStorage.getItem(key) || '[]')
-        localStorage.setItem(key, JSON.stringify(current.filter((t) => t.id !== taskId)))
+        try {
+          const key = `crm_tasks_${projectId}`
+          const current: ProjectTask[] = JSON.parse(localStorage.getItem(key) || '[]')
+          localStorage.setItem(key, JSON.stringify(current.filter((t) => t.id !== taskId)))
+        } catch {}
       }
       return { success: true }
     },
@@ -2110,47 +2103,54 @@ export const api = {
       assignees: TaskAssigneeSummary[] = [],
     ): Promise<ProjectTask> {
       const primaryId = assigneeIds[0] || null
+      let serverTask: ProjectTask | null = null
       try {
-        await apiRequest(`/tasks/${taskId}`, {
+        const res = await apiRequest<ProjectTask>(`/tasks/${taskId}`, {
           method: 'PUT',
           body: JSON.stringify({ assigneeIds, assignedToId: primaryId }),
         })
-      } catch {
-        try {
-          await apiRequest(`/tasks/${taskId}/assign`, {
+        serverTask = extractEntity<ProjectTask>(res.data, 'task')
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+          const res = await apiRequest<ProjectTask>(`/tasks/${taskId}/assign`, {
             method: 'PATCH',
             body: JSON.stringify({ employeeId: primaryId, assigneeIds }),
           })
-        } catch {}
-      }
-
-      saveTaskMeta(taskId, { assigneeIds, assignees })
-
-      if (typeof window !== 'undefined') {
-        const key = `crm_tasks_${projectId}`
-        const current: ProjectTask[] = JSON.parse(localStorage.getItem(key) || '[]')
-        const idx = current.findIndex((t) => t.id === taskId)
-        if (idx !== -1) {
-          current[idx] = normalizeTask({
-            ...current[idx],
-            assignedToId: primaryId,
-            assignedTo: assignees[0] || null,
-            assigneeIds,
-            assignees,
-            updatedAt: new Date().toISOString(),
-          })
-          localStorage.setItem(key, JSON.stringify(current))
-          return current[idx]
+          serverTask = extractEntity<ProjectTask>(res.data, 'task')
+        } else {
+          throw err
         }
       }
-      return normalizeTask({
-        id: taskId,
-        projectId,
-        assignedToId: primaryId,
-        assignedTo: assignees[0] || null,
-        assigneeIds,
-        assignees,
-      })
+
+      const normalized = normalizeTask(
+        serverTask && typeof serverTask === 'object'
+          ? {
+              ...serverTask,
+              id: serverTask.id || taskId,
+              projectId: serverTask.projectId || projectId,
+            }
+          : {
+              id: taskId,
+              projectId,
+              assignedToId: primaryId,
+              assignedTo: assignees[0] || null,
+              assigneeIds,
+              assignees,
+            },
+      )
+
+      if (typeof window !== 'undefined') {
+        try {
+          const key = `crm_tasks_${projectId}`
+          const current: ProjectTask[] = JSON.parse(localStorage.getItem(key) || '[]')
+          const idx = current.findIndex((t) => t.id === taskId)
+          if (idx !== -1) {
+            current[idx] = { ...current[idx], ...normalized }
+            localStorage.setItem(key, JSON.stringify(current))
+          }
+        } catch {}
+      }
+      return normalized
     },
 
     async bulkAssign(
@@ -2176,29 +2176,35 @@ export const api = {
           method: 'POST',
           body: JSON.stringify({ taskIds, employeeId: primaryId, assigneeIds }),
         })
-      } catch {}
-
-      for (const tid of taskIds) {
-        saveTaskMeta(tid, { assigneeIds, assignees })
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+          await Promise.all(
+            taskIds.map((tid) => this.assignMultiple(tid, projectId, assigneeIds, assignees)),
+          )
+        } else {
+          throw err
+        }
       }
 
       if (typeof window !== 'undefined') {
-        const key = `crm_tasks_${projectId}`
-        const current: ProjectTask[] = JSON.parse(localStorage.getItem(key) || '[]')
-        const updated = current.map((t) => {
-          if (taskIds.includes(t.id)) {
-            return normalizeTask({
-              ...t,
-              assignedToId: primaryId,
-              assignedTo: assignees[0] || null,
-              assigneeIds,
-              assignees,
-              updatedAt: new Date().toISOString(),
-            })
-          }
-          return t
-        })
-        localStorage.setItem(key, JSON.stringify(updated))
+        try {
+          const key = `crm_tasks_${projectId}`
+          const current: ProjectTask[] = JSON.parse(localStorage.getItem(key) || '[]')
+          const updated = current.map((t) => {
+            if (taskIds.includes(t.id)) {
+              return normalizeTask({
+                ...t,
+                assignedToId: primaryId,
+                assignedTo: assignees[0] || null,
+                assigneeIds,
+                assignees,
+                updatedAt: new Date().toISOString(),
+              })
+            }
+            return t
+          })
+          localStorage.setItem(key, JSON.stringify(updated))
+        } catch {}
       }
       return { success: true, count: taskIds.length }
     },
